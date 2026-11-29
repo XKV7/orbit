@@ -852,7 +852,13 @@ export function planPath(
   fixedMults?: number[],
   mults: number[] = SPEED_MULTS,
   /** twirlBias: 트윌을 반기는 타일 (겹침이 같으면 트윌 쪽), zero: 미드스핀(간격 0) 타일 */
-  extra: { twirlBias?: Set<number>; zero?: Set<number>; holds?: Set<number> } = {},
+  extra: {
+    twirlBias?: Set<number>;
+    zero?: Set<number>;
+    holds?: Set<number>;
+    /** 이어 붙이기(녹화): 이미 있는 타일 자리(마지막 = 출발 타일)와 그 타일로 들어온 방향 — 그 타일들 위로도 지나가지 않게 */
+    seed?: { xs: number[]; ys: number[]; heading: number };
+  } = {},
 ): PathPlan {
   const split0 = (x: number) => (x <= 2 + 1e-9 ? { turn: x, pause: 0 } : { turn: x - 2 * Math.ceil((x - 2) / 2 - 1e-9), pause: 2 * Math.ceil((x - 2) / 2 - 1e-9) });
   // 홀드(길게 누르기)가 1.5박을 넘으면 한 박은 제자리 공전으로 — 2박이면 U턴(360°)으로 지나온 길에 겹쳤다
@@ -868,8 +874,9 @@ export function planPath(
     const sharp = mults.filter((m) => g * m >= 0.25 - 1e-9 && g * m <= 2 + 1e-9);
     return sharp.length ? sharp : [g > 2 ? 1 : mults[mults.length - 1]];
   };
-  const xs: number[] = [0];
-  const ys: number[] = [0];
+  const seed = extra.seed;
+  const xs: number[] = seed ? seed.xs.slice() : [0];
+  const ys: number[] = seed ? seed.ys.slice() : [0];
   const cell = TILE_LEN;
   const grid = new Map<string, number[]>();
   const addPt = (i: number) => {
@@ -878,7 +885,7 @@ export function planPath(
     if (a) a.push(i);
     else grid.set(k, [i]);
   };
-  addPt(0);
+  for (let i = 0; i < xs.length; i++) addPt(i);
   const LIMIT = TILE_LEN * 0.75;
   const blocked = (x: number, y: number, upto: number) => {
     const cx = Math.floor(x / cell);
@@ -942,7 +949,7 @@ export function planPath(
 
   const plan: PathPlan = { turns: [], pauses: [], mults: [], twirls: [], dir: startDir };
   let dir = startDir;
-  let heading = 0;
+  let heading = seed ? seed.heading : 0;
   let curM = 1;
   gaps.forEach((g, k) => {
     if (extra.zero?.has(k) && k > 0) {
@@ -964,7 +971,7 @@ export function planPath(
       const { turn, pause } = split(g * m, k);
       const straight = Math.abs(turn - 1) < 1e-9 || Math.abs(turn - 2) < 1e-9;
       for (const d of straight ? [dir] : [dir, flipDir(dir)]) {
-        const angle = angleOf(heading, k === 0, turn, d);
+        const angle = angleOf(heading, k === 0 && !seed, turn, d);
         const free = run(k, angle, m, d);
         // 구간 배율이 정해져 있으면 거기서 벗어나는 데 큰 비용 (겹침을 피할 때만)
         const mc = fixedMults ? (m !== fixedMults[k] ? 125 : 0) : m !== curM ? 2.5 : 0;
@@ -1139,4 +1146,134 @@ export function autoChartFull(samples: Float32Array, sampleRate: number, opts: F
     tiles: lay.path.length + 1,
     twirls: lay.twirls.length,
   };
+}
+
+// ───────────────────────── 녹화 모드 (정리) ─────────────────────────
+
+export interface RecordPlan {
+  /** 새 타일 각도 (출발 타일 다음부터) */
+  angles: number[];
+  /** 상대 floor(0 = 출발 타일) 이벤트: Twirl·Pause·SetSpeed */
+  actions: Action[];
+  /** 지금 길 + 이미 있는 타일과 겹치는 수 */
+  overlaps: number;
+  /** 정리된 간격 (박) */
+  gaps: number[];
+}
+
+/**
+ * 누른 시각(출발 타일 기준 박) → 정리된 간격. 쌓인 박을 박자 단위(정박·반박·셋잇단·¼·⅛)로 맞춰
+ * 손 떨림이 길 모양을 흔들지 않게 한다 (예전: 간격마다 15° 단위로 맞춰 어긋남이 쌓이고 각도가 제각각이었다).
+ */
+export function quantizeRecord(beats: number[], tol = 0.1): number[] {
+  // 늘 같은 만큼 이르거나 늦게 누르면(보정이 덜 됨) 모든 탭이 박에서 밀려 엉뚱한 단위로 맞춰졌다 → 전체 밀림을 먼저 찾아 뺀다
+  const shift = recordShift(beats);
+  const gaps: number[] = [];
+  let prev = 0;
+  for (const b0 of beats) {
+    const b = b0 - shift;
+    const q = quantizeBeat(b, tol, 8);
+    if (q - prev < 1 / 8 - 1e-9) continue; // 같은 박에 두 번 = 한 번
+    gaps.push(q - prev);
+    prev = q;
+  }
+  return gaps;
+}
+
+/** 탭 전체가 박(¼박 격자)에서 한쪽으로 밀린 정도 (박, −0.12~+0.12). 탭이 적으면 0. */
+export function recordShift(beats: number[]): number {
+  if (beats.length < 4) return 0;
+  let best = 0;
+  let bestCost = Infinity;
+  for (let d = -0.12; d <= 0.12 + 1e-9; d += 0.005) {
+    let c = 0;
+    for (const b of beats) {
+      const x = (b - d) * 4;
+      c += Math.min(Math.abs(x - Math.round(x)) / 4, 0.05);
+    }
+    // 같으면 0에 가까운 쪽
+    c += Math.abs(d) * 1e-3;
+    if (c < bestCost) {
+      bestCost = c;
+      best = d;
+    }
+  }
+  return Math.round(best * 1000) / 1000;
+}
+
+/**
+ * 녹화 길 정리: 반박보다 촘촘하면 구간별 속도 변경으로 길을 펴고(번잡한 45° 소용돌이 대신), 회전 방향(Twirl)을 골라
+ * 지나온 길 · 이미 있던 타일 위로 지나가지 않게 배치한다. quick = 녹화 중 미리보기 (한 가지만 계산).
+ */
+export function planRecording(
+  gaps: number[],
+  o: { bpm: number; dir: Dir; heading: number; existing: { x: number; y: number }[]; maxBpm?: number; quick?: boolean },
+): RecordPlan {
+  if (!gaps.length) return { angles: [], actions: [], overlaps: 0, gaps };
+  const maxBpm = o.maxBpm ?? 250;
+  const ms = SPEED_MULTS.filter((m) => m <= 2 || o.bpm * m <= maxBpm + 1e-6);
+  const fine = gaps.some((g) => g < 0.5 - 1e-9);
+  const fixed = fine ? chooseMults(gaps, 8, ms) : gaps.map(() => 1);
+  const seed = { xs: o.existing.map((p) => p.x), ys: o.existing.map((p) => p.y), heading: o.heading };
+  const nEx = o.existing.length;
+  const build = (la: number, useFixed: boolean) => {
+    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, fine ? ms : [1], { seed });
+    // 각도
+    const tw = new Set(p.twirls);
+    const angles: number[] = [];
+    let d = o.dir;
+    let h = o.heading;
+    p.turns.forEach((t, k) => {
+      if (tw.has(k)) d = flipDir(d);
+      const a = normDeg(d === 'CW' ? h + 180 - t * 180 : h + 180 + t * 180);
+      angles.push(a);
+      h = a;
+    });
+    // 겹침: 새 타일이 이미 있던 타일(출발 타일과 바로 앞 제외)이나 3칸 넘게 떨어진 새 타일과 0.6칸보다 가까움
+    const xs = seed.xs.slice();
+    const ys = seed.ys.slice();
+    for (const a of angles) {
+      xs.push(xs[xs.length - 1] + TILE_LEN * Math.cos(degToRad(a)));
+      ys.push(ys[ys.length - 1] + TILE_LEN * Math.sin(degToRad(a)));
+    }
+    const grid = new Map<string, number[]>();
+    let bad = 0;
+    for (let i = 0; i < xs.length; i++) {
+      const cx = Math.floor(xs[i] / TILE_LEN);
+      const cy = Math.floor(ys[i] / TILE_LEN);
+      if (i >= nEx)
+        for (let dx = -1; dx <= 1; dx++)
+          for (let dy = -1; dy <= 1; dy++)
+            for (const j of grid.get(`${cx + dx},${cy + dy}`) ?? []) if (i - j >= 3 && Math.hypot(xs[i] - xs[j], ys[i] - ys[j]) < TILE_LEN * 0.6) bad++;
+      const key = `${cx},${cy}`;
+      const arr = grid.get(key);
+      if (arr) arr.push(i);
+      else grid.set(key, [i]);
+    }
+    let changes = 0;
+    for (let k = 1; k < p.mults.length; k++) if (p.mults[k] !== p.mults[k - 1]) changes++;
+    return { p, angles, bad, score: bad * 1000 + changes * 3 + p.twirls.length };
+  };
+  let best = build(12, true);
+  if (!o.quick)
+    for (const la of [12, 24, 40])
+      for (const f of fine ? [true, false] : [true]) {
+        if (la === 12 && f) continue;
+        const c = build(la, f);
+        if (c.score < best.score) best = c;
+      }
+  const { p } = best;
+  const actions: Action[] = p.twirls.map((k) => ({ floor: k, type: 'Twirl' as const }));
+  p.pauses.forEach((x, k) => {
+    if (x > 0) actions.push({ floor: k, type: 'Pause', beats: x });
+  });
+  const r3 = (x: number) => Math.round(x * 1000) / 1000;
+  for (let k = 0; k < p.mults.length; k++) {
+    const prev = k === 0 ? 1 : p.mults[k - 1];
+    if (p.mults[k] !== prev) actions.push({ floor: k, type: 'SetSpeed', bpm: r3(o.bpm * p.mults[k]) });
+  }
+  // 녹화 끝 타일에서 원래 속도로 되돌림 (뒤에 이어 만드는 타일이 빨라지지 않게)
+  const last = p.mults[p.mults.length - 1];
+  if (last !== 1) actions.push({ floor: gaps.length, type: 'SetSpeed', bpm: r3(o.bpm) });
+  return { angles: best.angles, actions: actions.sort((a, b) => a.floor - b.floor), overlaps: best.bad, gaps };
 }
