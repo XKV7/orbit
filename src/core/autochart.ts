@@ -777,7 +777,7 @@ const SPEED_MULTS = [1, 2, 3, 4, 6, 8];
  * 비터비로 '보이는 박이 보기 좋은 범위(½~2박, 곧은길=1박)' 비용 + 변경 비용의 합이 가장 작은 배율 열을 고른다.
  * 2박을 넘는 간격은 일시 공전(Pause)으로 버틸 수 있어 4박까지 허용 (비용 있음).
  */
-export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SPEED_MULTS): number[] {
+export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SPEED_MULTS, pauseCost = 0): number[] {
   const n = gaps.length;
   if (!n) return [];
   const M = mults;
@@ -790,7 +790,7 @@ export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SP
     if (x <= 2 + 1e-9) return turnCost(x);
     const pause = 2 * Math.ceil((x - 2) / 2 - 1e-9);
     if (x > 4 + 1e-9 && m !== M[0]) return Infinity; // 긴 쉼은 원래 템포에서만
-    return turnCost(x - pause) + (m === M[0] ? 1 : 2);
+    return turnCost(x - pause) + (m === M[0] ? 1 : 2) + pauseCost;
   };
   let cost = M.map((m) => (m === 1 ? tileCost(gaps[0], 1) : Infinity));
   if (!Number.isFinite(cost[0])) cost[0] = 0; // 첫 타일은 원래 템포 고정
@@ -1165,15 +1165,25 @@ export interface RecordPlan {
  * 누른 시각(출발 타일 기준 박) → 정리된 간격. 쌓인 박을 박자 단위(정박·반박·셋잇단·¼·⅛)로 맞춰
  * 손 떨림이 길 모양을 흔들지 않게 한다 (예전: 간격마다 15° 단위로 맞춰 어긋남이 쌓이고 각도가 제각각이었다).
  */
-export function quantizeRecord(beats: number[], tol = 0.1): number[] {
+export function quantizeRecord(beats: number[], tol = 0.1, simulBeats = 0.1): number[] {
   // 늘 같은 만큼 이르거나 늦게 누르면(보정이 덜 됨) 모든 탭이 박에서 밀려 엉뚱한 단위로 맞춰졌다 → 전체 밀림을 먼저 찾아 뺀다
-  const shift = recordShift(beats);
+  // (동시에 누른 탭은 한 번만 넣어 계산)
+  const singles = beats.filter((b, i) => i === 0 || b - beats[i - 1] >= simulBeats);
+  const shift = recordShift(singles);
   const gaps: number[] = [];
   let prev = 0;
+  let prevRaw = -Infinity;
   for (const b0 of beats) {
+    // 동타: 거의 같은 순간(simulBeats 안)에 누른 두 번째 키 = 원작처럼 미드스핀(간격 0)
+    if (b0 - prevRaw < simulBeats && gaps.length) {
+      gaps.push(0);
+      prevRaw = b0;
+      continue;
+    }
+    prevRaw = b0;
     const b = b0 - shift;
     const q = quantizeBeat(b, tol, 8);
-    if (q - prev < 1 / 8 - 1e-9) continue; // 같은 박에 두 번 = 한 번
+    if (q - prev < 1 / 8 - 1e-9) continue; // 같은 박에 따로 두 번 = 한 번
     gaps.push(q - prev);
     prev = q;
   }
@@ -1211,13 +1221,26 @@ export function planRecording(
 ): RecordPlan {
   if (!gaps.length) return { angles: [], actions: [], overlaps: 0, gaps };
   const maxBpm = o.maxBpm ?? 250;
-  const ms = SPEED_MULTS.filter((m) => m <= 2 || o.bpm * m <= maxBpm + 1e-6);
-  const fine = gaps.some((g) => g < 0.5 - 1e-9);
-  const fixed = fine ? chooseMults(gaps, 8, ms) : gaps.map(() => 1);
+  // 원작 맵 6개(ofnr·Cardboard·Phantigma·QuomodocunquizE·CAT ROTATION·scam)를 세어 보니 일시 공전(Pause)은 100타일당 0~0.5개뿐
+  // (Phantigma의 긴 연출 쉼만 예외) → 2박이 넘는 쉼은 그 구간을 느리게(×½·×¼) 해서 한 번의 회전으로. 속도 변경도 구간 단위(24~45타일마다).
+  const ms = [...SPEED_MULTS.filter((m) => m <= 2 || o.bpm * m <= maxBpm + 1e-6), 0.5, 0.25];
+  const zero = new Set<number>();
+  gaps.forEach((g, k) => {
+    if (g === 0 && k > 0) zero.add(k);
+  });
+  const nextNonZero = (k: number) => {
+    for (let j = k; j < gaps.length; j++) if (gaps[j] > 0) return gaps[j];
+    return 1;
+  };
+  const g2 = gaps.map((g, k) => (g > 0 ? g : nextNonZero(k)));
+  const fine = g2.some((g) => g < 0.5 - 1e-9);
+  const long = g2.some((g) => g > 2 + 1e-9);
+  const useMults = fine || long;
+  const fixed = useMults ? chooseMults(g2, 14, ms, 12) : gaps.map(() => 1);
   const seed = { xs: o.existing.map((p) => p.x), ys: o.existing.map((p) => p.y), heading: o.heading };
   const nEx = o.existing.length;
   const build = (la: number, useFixed: boolean) => {
-    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, fine ? ms : [1], { seed });
+    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, useMults ? ms : [1], { seed, zero });
     // 각도
     const tw = new Set(p.twirls);
     const angles: number[] = [];
@@ -1252,12 +1275,13 @@ export function planRecording(
     }
     let changes = 0;
     for (let k = 1; k < p.mults.length; k++) if (p.mults[k] !== p.mults[k - 1]) changes++;
-    return { p, angles, bad, score: bad * 1000 + changes * 3 + p.twirls.length };
+    const pauses = p.pauses.filter((x) => x > 0).length;
+    return { p, angles, bad, score: bad * 1000 + pauses * 8 + changes * 3 + p.twirls.length };
   };
   let best = build(12, true);
   if (!o.quick)
     for (const la of [12, 24, 40])
-      for (const f of fine ? [true, false] : [true]) {
+      for (const f of useMults ? [true, false] : [true]) {
         if (la === 12 && f) continue;
         const c = build(la, f);
         if (c.score < best.score) best = c;
@@ -1267,6 +1291,7 @@ export function planRecording(
   p.pauses.forEach((x, k) => {
     if (x > 0) actions.push({ floor: k, type: 'Pause', beats: x });
   });
+  for (const k of zero) actions.push({ floor: k, type: 'Midspin' });
   const r3 = (x: number) => Math.round(x * 1000) / 1000;
   for (let k = 0; k < p.mults.length; k++) {
     const prev = k === 0 ? 1 : p.mults[k - 1];

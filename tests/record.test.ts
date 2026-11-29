@@ -14,7 +14,7 @@ const positions = (start: { x: number; y: number }, angles: number[]) => {
 describe('recording (smart)', () => {
   it('snaps shaky presses to the beat grid', () => {
     const beats = [1.04, 1.97, 2.52, 3.03, 3.98, 4.02, 5.1];
-    expect(quantizeRecord(beats)).toEqual([1, 1, 0.5, 0.5, 1, 1]);
+    expect(quantizeRecord(beats)).toEqual([1, 1, 0.5, 0.5, 1, 0, 1]); // 3.98·4.02 = 함께 누름 → 동타
   });
 
   it('straightens fast sections with a speed change instead of a tight spiral', () => {
@@ -54,5 +54,22 @@ describe('recordShift', () => {
     const clean = [1, 2, 2.5, 3, 3.25, 3.5, 3.75, 4, 5, 6];
     const late = clean.map((b) => b + 0.09 + (Math.sin(b * 7) * 0.02));
     expect(quantizeRecord(late)).toEqual([1, 1, 0.5, 0.5, 0.25, 0.25, 0.25, 0.25, 1, 1]);
+  });
+});
+
+describe('recording multi-hits and rests', () => {
+  it('turns near-simultaneous presses into a midspin (two keys at once)', () => {
+    const gaps = quantizeRecord([1, 2, 2.03, 3, 4, 4.02, 4.04, 5], 0.1, 0.1);
+    expect(gaps).toEqual([1, 1, 0, 1, 1, 0, 0, 1]);
+    const p = planRecording(gaps, { bpm: 120, dir: 'CW', heading: 0, existing: [{ x: 0, y: 0 }] });
+    expect(p.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor)).toEqual([2, 5, 6]);
+  });
+
+  it('uses a slower section instead of pauses for long rests', () => {
+    const gaps = [1, 1, 1, 1, 3, 4, 3, 4, 1, 1, 1, 1];
+    const p = planRecording(gaps, { bpm: 120, dir: 'CW', heading: 0, existing: [{ x: 0, y: 0 }] });
+    expect(p.actions.filter((a) => a.type === 'Pause').length).toBe(0);
+    expect(p.actions.some((a) => a.type === 'SetSpeed' && (a.bpm ?? 120) < 120)).toBe(true);
+    expect(p.overlaps).toBe(0);
   });
 });
