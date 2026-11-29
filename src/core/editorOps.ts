@@ -74,7 +74,8 @@ export function replaceAction(level: LevelData, index: number, action: Action): 
   return lv;
 }
 
-export type RecordMode = 'zigzag' | 'oneway' | 'straight';
+/** smart = 정리 (박자 맞춤·속도 변경·겹침 없음, autochart.planRecording), 나머지는 누른 간격 그대로 각도로 */
+export type RecordMode = 'smart' | 'zigzag' | 'oneway' | 'straight';
 
 export interface RecordResult {
   angles: number[];

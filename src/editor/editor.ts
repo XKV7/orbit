@@ -21,7 +21,7 @@ import { ACTION_TYPES, cloneLevel, emptyLevel, serializeLevel, validateLevel } f
 import { normDeg, TILE_LEN } from '../core/math';
 import { VisualTimeline } from '../core/timeline';
 import { estimateTempo, tapTempo, type TempoEstimate } from '../core/tempo';
-import { autoChart, type AutoDifficulty } from '../core/autochart';
+import { autoChart, planRecording, quantizeRecord, type AutoDifficulty } from '../core/autochart';
 import { toMono } from '../audio/mono';
 import type { Action, ActionType, LevelData } from '../core/types';
 import { settings } from '../game/settings';
@@ -53,6 +53,7 @@ import { loadEditorFiles, loadEditorLevel, saveEditorFiles, saveEditorLevel } fr
 import { stage } from '../render/stage';
 import { fmtBeats, TrackView } from '../render/track';
 import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, show, toast, warnIfHuge, type Screen } from '../ui/dom';
+import { deviceOffsetMs } from '../audio/device';
 import { PlayScreen } from '../ui/play';
 import { openSongGenerator } from '../ui/songgen';
 import { openMp3Converter } from '../ui/convert';
@@ -88,6 +89,12 @@ interface Recording {
   baseSel: number;
   presses: number[];
   mode: RecordMode;
+  /** 출발 타일 (시각·BPM·방향·들어온 방향) */
+  baseTile: { time: number; bpm: number; dir: 'CW' | 'CCW'; start: number };
+  /** 출발 타일까지 이미 있는 타일 자리 (정리 모드: 그 위로 지나가지 않게) */
+  existing: { x: number; y: number }[];
+  /** 마지막 정리 결과의 겹침 수 */
+  overlaps?: number;
 }
 
 /** 편집 중인 패키지 (화면 전환 사이 유지). */
@@ -170,7 +177,7 @@ export class EditorScreen implements Screen {
   private autoDiff: AutoDifficulty = 'normal';
   private autoUseCurrent = false;
   private autoSens = 0.55;
-  private recMode: RecordMode = 'oneway';
+  private recMode: RecordMode = 'smart';
   /** 녹화 재생 속도 (느리게 재생해도 결과는 원래 속도 기준). */
   private recSpeed = 1;
   /** 선택 타일 뒤를 지우고 녹화. */
@@ -789,7 +796,16 @@ export class EditorScreen implements Screen {
       this.level = base;
       this.rebuild();
     }
-    this.recording = { base, baseSel: this.sel, presses: [], mode: this.recMode };
+    const bc = compileChart(base);
+    const bt = bc.tiles[this.sel];
+    this.recording = {
+      base,
+      baseSel: this.sel,
+      presses: [],
+      mode: this.recMode,
+      baseTile: { time: bt.time, bpm: bt.bpm, dir: bt.dir, start: bt.start },
+      existing: bc.tiles.slice(0, this.sel + 1).map((t) => ({ x: t.x, y: t.y })),
+    };
     this.redoStack = [];
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.renderSide();
@@ -797,22 +813,42 @@ export class EditorScreen implements Screen {
 
   private recordPress(ts: number): void {
     const r = this.recording!;
-    const t = this.eng.songTimeAtPerf(ts) - (settings.inputOffset / 1000) * this.eng.currentPitch;
-    const base = compileChart(r.base).tiles[r.baseSel];
+    const t = this.eng.songTimeAtPerf(ts) - ((settings.inputOffset + deviceOffsetMs()) / 1000) * this.eng.currentPitch;
+    const base = r.baseTile;
     const prev = r.presses.length ? r.presses[r.presses.length - 1] : base.time;
     if (t - prev < 0.03) return;
     r.presses.push(t);
     this.sfx.hit();
-    const intervals = r.presses.map((p, i) => p - (i === 0 ? base.time : r.presses[i - 1]));
-    const res = recordToAngles(intervals, base.bpm, base.start, base.dir, r.mode);
+    this.applyRecording(true);
+  }
+
+  /** 지금까지 누른 시각으로 녹화 구간을 다시 만든다. quick = 녹화 중 (정리 모드는 한 가지만 계산). */
+  private applyRecording(quick: boolean): void {
+    const r = this.recording!;
+    const base = r.baseTile;
     let lv = r.base;
     let s = r.baseSel;
-    for (const a of res.angles) {
-      const x = insertTileAfter(lv, s, a);
-      lv = x.level;
-      s = x.sel;
+    if (r.mode === 'smart') {
+      // 정리: 박자 단위로 맞추고, 속도 변경·회전 방향으로 길을 펴고, 이미 있는 타일·지나온 길 위로 지나가지 않게
+      const gaps = quantizeRecord(r.presses.map((p) => ((p - base.time) * base.bpm) / 60));
+      const plan = planRecording(gaps, { bpm: base.bpm, dir: base.dir, heading: base.start - 180, existing: r.existing, quick });
+      for (const a of plan.angles) {
+        const x = insertTileAfter(lv, s, a);
+        lv = x.level;
+        s = x.sel;
+      }
+      for (const a of plan.actions) lv = addAction(lv, { ...a, floor: r.baseSel + a.floor });
+      r.overlaps = plan.overlaps;
+    } else {
+      const intervals = r.presses.map((p, i) => p - (i === 0 ? base.time : r.presses[i - 1]));
+      const res = recordToAngles(intervals, base.bpm, base.start, base.dir, r.mode);
+      for (const a of res.angles) {
+        const x = insertTileAfter(lv, s, a);
+        lv = x.level;
+        s = x.sel;
+      }
+      for (const k of res.twirls) lv = addAction(lv, { floor: r.baseSel + k, type: 'Twirl' });
     }
-    for (const k of res.twirls) lv = addAction(lv, { floor: r.baseSel + k, type: 'Twirl' });
     this.level = lv;
     this.sel = s;
     this.rebuild();
@@ -1029,6 +1065,12 @@ export class EditorScreen implements Screen {
 
   private stopRecording(render = true): void {
     if (!this.recording) return;
+    const r = this.recording;
+    // 정리 모드: 끝나면 여러 방식으로 다시 배치해 가장 덜 겹치고 덜 번잡한 길로
+    if (r.mode === 'smart' && r.presses.length) {
+      this.applyRecording(false);
+      if (r.overlaps) toast(`녹화한 길이 다른 타일과 ${r.overlaps}군데 가까워요 — 그 부분을 다시 녹화하거나 회전 방향을 바꿔 보세요.`, 6000);
+    }
     this.recording = null;
     this.eng.stop();
     this.eng.cancelScheduled();
@@ -1551,6 +1593,7 @@ export class EditorScreen implements Screen {
     const modeSel = h(
       'select',
       { onchange: () => (this.recMode = modeSel.value as RecordMode) },
+      h('option', { value: 'smart' }, '정리 (추천) — 속도 변경·회전으로, 겹치지 않게'),
       h('option', { value: 'oneway' }, '한 방향 회전'),
       h('option', { value: 'zigzag' }, '지그재그'),
       h('option', { value: 'straight' }, '직진 우선'),
