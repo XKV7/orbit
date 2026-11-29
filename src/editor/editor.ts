@@ -815,8 +815,11 @@ export class EditorScreen implements Screen {
     const r = this.recording!;
     const t = this.eng.songTimeAtPerf(ts) - ((settings.inputOffset + deviceOffsetMs()) / 1000) * this.eng.currentPitch;
     const base = r.baseTile;
-    const prev = r.presses.length ? r.presses[r.presses.length - 1] : base.time;
-    if (t - prev < 0.03) return;
+    // 동타(두 키를 함께)도 받는다 — 예전엔 30ms 안의 두 번째 키를 버려 동타가 입력되지 않았다
+    if (r.mode !== 'smart') {
+      const prev = r.presses.length ? r.presses[r.presses.length - 1] : base.time;
+      if (t - prev < 0.03) return;
+    }
     r.presses.push(t);
     this.sfx.hit();
     this.applyRecording(true);
@@ -830,7 +833,8 @@ export class EditorScreen implements Screen {
     let s = r.baseSel;
     if (r.mode === 'smart') {
       // 정리: 박자 단위로 맞추고, 속도 변경·회전 방향으로 길을 펴고, 이미 있는 타일·지나온 길 위로 지나가지 않게
-      const gaps = quantizeRecord(r.presses.map((p) => ((p - base.time) * base.bpm) / 60));
+      // 60ms 안에 함께 누른 키 = 동타 (미드스핀)
+      const gaps = quantizeRecord(r.presses.map((p) => ((p - base.time) * base.bpm) / 60), 0.1, (0.06 * base.bpm) / 60);
       const plan = planRecording(gaps, { bpm: base.bpm, dir: base.dir, heading: base.start - 180, existing: r.existing, quick });
       for (const a of plan.angles) {
         const x = insertTileAfter(lv, s, a);
