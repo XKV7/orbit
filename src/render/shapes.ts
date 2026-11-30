@@ -27,9 +27,16 @@ export function bandContext(angleIn: number | null, angleOut: number | null, mid
     else if (fwd) c!.moveTo(0, 0).lineTo(fwd.x, fwd.y);
     return { back, fwd };
   };
-  drawPath();
+  const { back, fwd } = drawPath();
   c.stroke({ width: BAND_W, color: 0xffffff, cap: 'butt', join: 'round' });
-  // 끝단(시작·도착·midspin)과 이음부를 둥글게
+  if (midspin && back && !fwd) {
+    // 미드스핀: 들어온 방향으로 뾰족한 화살촉 (원작 모양)
+    const l = Math.hypot(back.x, back.y) || 1;
+    const d = { x: -back.x / l, y: -back.y / l };
+    const n = { x: -d.y, y: d.x };
+    c.poly([n.x * (BAND_W / 2), n.y * (BAND_W / 2), d.x * BAND_W * 0.62, d.y * BAND_W * 0.62, -n.x * (BAND_W / 2), -n.y * (BAND_W / 2)]).fill({ color: 0xffffff });
+  } else
+  // 끝단(시작·도착)과 이음부를 둥글게
   c.circle(0, 0, BAND_W / 2).fill({ color: 0xffffff });
   // 안쪽 어두운 띠 (입체감)
   drawPath();
@@ -71,8 +78,15 @@ export function blockContexts(angleIn: number | null, angleOut: number | null, m
     const acute = !!(back && fwd) && back.x * fwd.x + back.y * fwd.y > 1e-6;
     c.stroke({ width: w, color: 0xffffff, cap: 'butt', join: acute ? 'round' : 'miter', miterLimit: 3 });
     if (!(b && f)) {
-      // 한쪽만 있는 타일: 미드스핀은 끝이 둥근 D자, 시작·끝 타일은 네모
-      if (midspin) c.circle(0, 0, w / 2).fill({ color: 0xffffff });
+      // 한쪽만 있는 타일: 미드스핀은 원작처럼 들어온 방향으로 뾰족한 화살촉, 시작·끝 타일은 네모
+      // (예전엔 끝이 둥근 D자라 플레이 중 시작·끝 타일·보통 타일과 구분하기 어려웠다)
+      if (midspin && b) {
+        const l = Math.hypot(b.x, b.y) || 1;
+        const d = { x: -b.x / l, y: -b.y / l }; // 들어온 방향 (앞)
+        const n = { x: -d.y, y: d.x };
+        const tip = w * 0.62 - trim * 0.9;
+        c.poly([n.x * (w / 2), n.y * (w / 2), d.x * tip, d.y * tip, -n.x * (w / 2), -n.y * (w / 2)]).fill({ color: 0xffffff });
+      } else if (midspin) c.circle(0, 0, w / 2).fill({ color: 0xffffff });
       else c.rect(-w / 2, -w / 2, w, w).fill({ color: 0xffffff });
     }
   };
