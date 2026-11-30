@@ -196,4 +196,27 @@ describe('원작 이벤트: 홀드·자동 진행·공전 곡선·조건 연출'
     expect(tl.decos[2].tileAngle).toBe(150);
     expect(tl.decos[2].tileIcon).toBe('speedDown');
   });
+
+  it('MoveDecorations 빈 축은 다른 이동을 끊지 않는다 (Sonder 꼭짓점: x 이동 중 y 이동이 겹침)', () => {
+    const r = level({
+      angleData: [0, 0, 0, 0, 0, 0],
+      decorations: [{ floor: 0, eventType: 'AddDecoration', decorationImage: 'c.png', tag: 'x2 y0 c', position: [0, 0], relativeTo: 'Tile' }],
+      actions: [
+        { floor: 1, eventType: 'MoveDecorations', tag: 'x2', positionOffset: [-1, null], duration: 2, ease: 'Linear' },
+        { floor: 2, eventType: 'MoveDecorations', tag: 'y0', positionOffset: [null, 1], duration: 2, ease: 'Linear' },
+      ],
+    });
+    const ch = compileChart(r.level);
+    const tl = new VisualTimeline(ch);
+    // 1번 타일 이동이 반쯤(1박) 지난 때 = 2번 타일 시각: y 이동이 막 시작
+    const beat = 60 / 100;
+    tl.update(ch.times[1] + 1.5 * beat);
+    const d = tl.decos[0];
+    // x는 계속 진행 중 (예전엔 y 이동이 시작 값으로 되써 넣어 x가 멈췄다)
+    expect(d.ox).toBeCloseTo(-75, 0);
+    expect(d.oy).toBeCloseTo(25, 0);
+    tl.update(ch.times[1] + 10 * beat);
+    expect(tl.decos[0].ox).toBeCloseTo(-100, 5);
+    expect(tl.decos[0].oy).toBeCloseTo(100, 5);
+  });
 });
