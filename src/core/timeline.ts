@@ -790,28 +790,30 @@ export class VisualTimeline {
             const k = ease(a.ease as EaseName | undefined, p);
             targets.forEach((d, j) => {
               const f = from[j];
+              // 빈 축(null)은 아예 건드리지 않는다 — 시작 값으로 되써 넣으면 그 축에서 진행 중인 다른 이동을 매 프레임 되돌렸다
+              // (Sonder - Shirobon: 꼭짓점 조각에 x·y 태그가 함께 붙어 가로 이동과 세로 이동이 겹치는데, 세로 이동이 가로 이동을 멈춰 꼭짓점이 튀었다)
               if (a.offset) {
                 // 지금 자리 기준(last)이면 이동량을 지금 위치에 더한다
                 const rel = a.relativeTo === 'last';
-                d.ox = to(a.offset[0] === null ? null : rel ? f.ox + a.offset[0] : a.offset[0], f.ox, k);
-                d.oy = to(a.offset[1] === null ? null : rel ? f.oy + a.offset[1] : a.offset[1], f.oy, k);
+                if (a.offset[0] != null) d.ox = lerp(f.ox, rel ? f.ox + a.offset[0] : a.offset[0], k);
+                if (a.offset[1] != null) d.oy = lerp(f.oy, rel ? f.oy + a.offset[1] : a.offset[1], k);
               }
               if (a.rotation !== undefined) d.rot = lerp(f.rot, a.rotation, k);
               if (a.scale) {
-                d.sx = to(a.scale[0], f.sx, k);
-                d.sy = to(a.scale[1], f.sy, k);
+                if (a.scale[0] != null) d.sx = to(a.scale[0], f.sx, k);
+                if (a.scale[1] != null) d.sy = to(a.scale[1], f.sy, k);
               }
               if (a.parallax) {
-                d.parx = to(a.parallax[0], f.parx, k);
-                d.pary = to(a.parallax[1], f.pary, k);
+                if (a.parallax[0] != null) d.parx = to(a.parallax[0], f.parx, k);
+                if (a.parallax[1] != null) d.pary = to(a.parallax[1], f.pary, k);
               }
               if (a.parallaxOffset) {
-                d.pox = to(a.parallaxOffset[0], f.pox, k);
-                d.poy = to(a.parallaxOffset[1], f.poy, k);
+                if (a.parallaxOffset[0] != null) d.pox = to(a.parallaxOffset[0], f.pox, k);
+                if (a.parallaxOffset[1] != null) d.poy = to(a.parallaxOffset[1], f.poy, k);
               }
               if (a.pivot) {
-                d.pvx = to(a.pivot[0], f.pvx, k);
-                d.pvy = to(a.pivot[1], f.pvy, k);
+                if (a.pivot[0] != null) d.pvx = to(a.pivot[0], f.pvx, k);
+                if (a.pivot[1] != null) d.pvy = to(a.pivot[1], f.pvy, k);
               }
               if (a.alpha !== undefined) d.calpha = lerp(f.calpha, a.alpha, k);
               if (col !== null) d.color = p >= 1 ? col : lerpColor(f.color, col, p);

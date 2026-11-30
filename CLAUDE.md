@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (246개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (247개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 246개 통과)
+npx vitest run         # 테스트 (현재 247개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -119,7 +119,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 - **Hold 타일 길이** = 0.6 × (2 × 추가 바퀴 + 1) × distanceMultiplier/100 칸 (`Hold.length`): 다음 타일까지 그만큼 더 멀고, 홀드 막대는 **실제 다음 타일 쪽**(PositionTrack으로 옮겨도)으로 뻗으며, 누르는 동안 축 행성이 그 위를 미끄러진다 (`ChartTile.holdEnd`). 근거: ofnr 1:51(1770, 1바퀴·100%, 막대 길이 원작과 일치)·7:2x(10116, 0바퀴·500% → 네온 묶음과 흰 행성 위치 일치). 미드스핀 타일의 홀드도 같은 규칙 (ofnr 3:18 — 3440번 등 0바퀴·100%, 예전엔 무시해 D자 줄 간격이 넓었다). 원작 녹화의 무지개 고리는 맵 타일이 아니라(그 타일은 크기 0) 플레이어 설정 효과로 보임.
 - RepeatEvents `Floor` 방식 = **다음 floorCount개 타일에서 한 번씩** (repetitions·interval은 Beat 방식 전용). ofnr 7:21 '지나간 타일 숨기기'(floorCount 9)로 확인.
 - 불투명도 100% 초과(MoveDecorations·MoveTrack, 최대 2000%) = 검은 바탕에 색을 그만큼 곱한 것처럼 하얗게 타오름 (ofnr 7:21 네온 묶음 1200%→100%).
-- MoveCamera position의 빈 축(null)은 그 축을 그대로 두고, 그 축의 진행 중인 이동도 계속된다 (ofnr 10582: y만 바꾸는 이벤트가 x 이동을 끊어 마법진이 치우쳤다).
+- MoveCamera position의 빈 축(null)은 그 축을 그대로 두고, 그 축의 진행 중인 이동도 계속된다 (ofnr 10582: y만 바꾸는 이벤트가 x 이동을 끊어 마법진이 치우쳤다). **MoveDecorations도 같다** (#117, Sonder 꼭짓점).
 - 1% 미만의 BPM 변화에는 속도 아이콘을 그리지 않는다 (ofnr 1:20 고리).
 - 원작 녹화 배율 주의: 원작은 플레이어의 에디터 줌(userSizeMultiplier)이 플레이에도 적용되고, 사용자 녹화는 폰으로 유튜브를 찍어 파일마다 확대가 다르다 → 같은 녹화 안의 상대 크기로만 비교 (ofnr 7:2x는 우리 화면을 1.47배 키워 겹치면 맞음).
 - 원작 녹화 HUD 아래 숫자 줄은 판정 개수(너무 빠름·빠름·약간 빠름·완벽·약간 느림·느림·너무 느림·놓침…) — 원작은 **미드스핀도 판정 하나로 센다**. 이걸 더하면 ofnr 타이밍은 원작과 1초 안으로 일치.
@@ -166,7 +166,8 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
-**원작 레벨 재현 · 원작 규칙 (#71~#116)**
+**원작 레벨 재현 · 원작 규칙 (#71~#117)**
+- #117 Sonder - Shirobon 사각형 꼭짓점이 이상하게 움직임: 꼭짓점 조각에 x·y 태그가 함께 붙어 가로만(`[-1, null]`)·세로만(`[null, 1]`) 옮기는 MoveDecorations가 겹치는데, 빈 축을 '시작 값'으로 매 프레임 되써 넣어 진행 중인 다른 축 이동을 멈췄다 → 빈 축은 아예 건드리지 않음(위치·크기·패럴랙스·기준점 모두). 테스트 추가(예전 코드면 x가 −50에서 멈춤), 브라우저 전·후 비교로 사각형이 깔끔하게 커짐. ofnr 시계(흰 눈금 12개, `rz000`)는 원작 녹화와 재 보니 원작도 초당 약 6° 시계 방향으로 돎(우리 5.5°) — 버그 아님.
 - #116 미드스핀 타일 모양을 원작처럼 (사용자: 플레이 중 구분하기 힘듦): 들어온 반 칸 끝이 둥근 D자 → 들어온 방향으로 뾰족한 화살촉 (`shapes.ts` blockContexts·bandContext, AddObject 미드스핀도 같은 함수). U턴(360°) 타일은 그대로 둥글다.
 - #115 녹화 '정리' 모드 2차 (사용자: 일시 공전 줄이기·동타 입력 안 됨·여러 맵 분석해 혼잡 없이): 원작 6개 통계(100타일당) — Pause 0~0.5(Phantigma 연출 쉼만 4.2), 미드스핀 2~3(거의 2동타, 3동타 드묾, 미드스핀 뒤 타일은 앞 타일과 같은 방향이나 ±30°가 가장 흔함), 트윌 17~32, 속도 변경은 마법진 맵(ofnr 16·Cardboard 54) 빼면 1.3~1.9로 24~45타일마다, 직진 19~32%. 반영: ① 동타 — 60ms 안에 함께 누른 키 = 미드스핀(간격 0, `quantizeRecord` simulBeats, 이어지면 3·4동타), 예전엔 30ms 안의 둘째 키를 버림 ② 2박 넘는 쉼은 Pause 대신 그 구간을 ×½·×¼로 느리게(`chooseMults` pauseCost 12, 점수에 Pause×8) ③ 속도 변경 비용 8→14로 구간을 길게. 브라우저 녹화(동타 5·3·4박 쉼·¼박) → Pause 0·미드스핀 5·속도 변경 3, 자동 플레이 완벽 49 클리어.
 - #113 녹화 모드 개편 (사용자: 길만 나는 게 아니라 회전·속도 변경으로 번잡하지 않게 + 다른 타일 위로 지나가지 않게): 새 기본 '정리' 모드(`RecordMode 'smart'`) — 누른 시각을 출발 타일 기준 박으로 바꿔 전체 밀림(`recordShift`, ±0.12박)을 빼고 박자 단위(1·½·⅓·¼·⅛)로 맞춤(`quantizeRecord`), `planRecording`이 반박보다 촘촘하면 구간별 속도 변경(`chooseMults`)·회전 방향(Twirl)·긴 쉼은 Pause로, `planPath`에 `seed`(이미 있는 타일 자리·들어온 방향)를 넣어 지나온 길과 **이미 있던 타일** 위로 안 지나가게. 녹화 중엔 한 가지(앞보기 12)만, 멈추면 앞보기 12·24·40 × 고정/자유 배율 중 겹침·속도 변경·트윌이 가장 적은 것. 끝이 빨라졌으면 녹화 끝 타일에서 원래 BPM으로 되돌림. 겹침이 남으면 토스트. 녹화 시각에 기기 오프셋도 뺌(#111 뒤 시계에 지연이 없으므로). 예전 모드(한 방향·지그재그·직진)는 그대로 고를 수 있음.
@@ -214,7 +215,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 
 **그 이전**: 기본 게임(궤도 회전·판정·타일), 레벨 에디터(방향 패드·타임라인·파형), 곡에서 자동 생성, 동영상→mp3 변환, 온라인(Firebase 로그인·업로드·순위·동기화).
 
-**시험한 원작 레벨**: Hello (BPM) 2025/2026, Phantigma(AWC2026 결승 타이브레이커, 대회판·일반판), BIKE - Tanger, Plum - Timeline, R(원작 월드), Once Forgotten, Nothing Remains(AWC2026, 'ofnr', 13330타일, 10분 반, wav), Camellia - QuomodocunquizE(6450타일), Cardboard Box - The Limit Does Not Exist(1360타일, zip에 backup.adofai 같이 있음 — backup 아닌 쪽을 고름), katagiri - CAT ROTATION(AWC2026, 2544타일, 262 BPM, main·backup 같은 내용), 메가믹스(10분, 사용자가 잘 된다고 보고).
+**시험한 원작 레벨**: Sonder - Shirobon(879타일, 244 BPM, 복도 벽 장식 맵), Hello (BPM) 2025/2026, Phantigma(AWC2026 결승 타이브레이커, 대회판·일반판), BIKE - Tanger, Plum - Timeline, R(원작 월드), Once Forgotten, Nothing Remains(AWC2026, 'ofnr', 13330타일, 10분 반, wav), Camellia - QuomodocunquizE(6450타일), Cardboard Box - The Limit Does Not Exist(1360타일, zip에 backup.adofai 같이 있음 — backup 아닌 쪽을 고름), katagiri - CAT ROTATION(AWC2026, 2544타일, 262 BPM, main·backup 같은 내용), 메가믹스(10분, 사용자가 잘 된다고 보고).
 
 ## 8. 현재 상황 / 남은 일 (2026-11 기준)
 
