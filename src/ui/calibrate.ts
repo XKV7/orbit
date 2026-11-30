@@ -7,10 +7,11 @@ import { h, show, type Screen } from './dom';
 import { offsetNudger } from './offsetUi';
 import { steadyMean } from '../core/offset';
 
-// 사람은 너무 느린 박보다 100 BPM 안팎에서 고르게 친다 (예전 75 BPM은 탭이 들쭉날쭉해 값이 매번 달랐다).
-// 블루투스 이어폰은 수백 ms 늦게 들리므로 박 간격(667ms) 안에서 −150 ~ +517ms까지 잰다.
-const BPM = 90;
+// 사용자 요청으로 180 BPM (예전 90). 박 간격이 333ms로 짧아 블루투스(수백 ms 늦게 들림)는 다음 박과 헷갈릴 수 있으므로,
+// 탭 오차를 '브라우저가 알려 준 출력 지연(블루투스 200ms 이상, 유선·스피커 수십 ms)' 앞뒤 반 박 안에서 잰다.
+const BPM = 180;
 const BEAT = 60 / BPM;
+/** 아래 빠름·늦음 막대에 그리는 범위 (ms) */
 const EARLY_MS = 150;
 /** 처음 몇 번은 박에 들어가는 중이라 버림 · 고른지 보는 탭 수 · 최대 탭 수 */
 const WARMUP = 4;
@@ -43,6 +44,8 @@ export class CalibrateScreen implements Screen {
   private raf = 0;
   /** 탭 오차 (ms, 엔진 시계 기준 — +면 늦게) 와 탭한 순간의 박 위치 */
   private taps: { err: number; phase: number }[] = [];
+  /** 탭 오차를 잴 때 가운데로 삼는 예상 지연 (ms) */
+  private center = 0;
   private nextBeat = 0;
   private readonly eng = audio();
   private readonly sfx = new Sfx(this.eng);
@@ -162,6 +165,8 @@ export class CalibrateScreen implements Screen {
 
   private async beginTap(): Promise<void> {
     this.mode = 'tap';
+    // 예전 보정 값이 아니라 브라우저가 알려 준 출력 지연을 기준으로 (잘못 저장된 값이 한 박씩 밀린 결과를 또 만들지 않게)
+    this.center = outputLatencyMs();
     this.next = null;
     this.taps = [];
     this.result.innerHTML = '';
@@ -183,6 +188,7 @@ export class CalibrateScreen implements Screen {
    */
   private async beginVisual(): Promise<void> {
     this.mode = 'visual';
+    this.center = settings.visualOffset;
     this.next = null;
     this.taps = [];
     this.result.innerHTML = '';
@@ -238,8 +244,8 @@ export class CalibrateScreen implements Screen {
     if (this.mode !== 'tap' && this.mode !== 'visual') return;
     const t = this.eng.songTimeAtPerf(ts);
     if (t < 0) return;
-    // 가장 가까운 박이 아니라 '조금 이르거나 많이 늦은' 쪽으로 (늦게 들리는 기기를 잴 수 있게)
-    const k = Math.floor((t * 1000 + EARLY_MS) / (BEAT * 1000));
+    // 예상 지연 앞뒤 반 박 안의 박에 맞춘다 (늦게 들리는 기기도 다음 박과 헷갈리지 않게)
+    const k = Math.round((t * 1000 - this.center) / (BEAT * 1000));
     this.taps.push({ err: (t - k * BEAT) * 1000, phase: t / BEAT });
     if (this.taps.length > MAX_TAPS) this.taps.shift();
     const counted = this.taps.length - WARMUP;
