@@ -5,10 +5,12 @@ import { saveSettings, settings } from '../game/settings';
 import { ambient } from '../render/stage';
 import { h, show, type Screen } from './dom';
 import { offsetNudger } from './offsetUi';
-import { steadyMean } from '../core/offset';
+import { isRestBeat, resolveTapOffset, steadyMean } from '../core/offset';
 
 // 사용자 요청으로 180 BPM (예전 90). 박 간격이 333ms로 짧아 블루투스(수백 ms 늦게 들림)는 다음 박과 헷갈릴 수 있으므로,
-// 탭 오차를 '브라우저가 알려 준 출력 지연(블루투스 200ms 이상, 유선·스피커 수십 ms)' 앞뒤 반 박 안에서 잰다.
+// 드럼이 4박마다 한 박을 쉬고, 탭이 쉬는 박에 떨어지지 않는 박 맞춤을 고른다 (resolveTapOffset).
+// 예전엔 '브라우저가 알려 준 출력 지연' 앞뒤 반 박 안에서만 쟀는데, 그 값이 실제보다 작거나(블루투스) 재생 전엔 0이라
+// 보정 값이 333ms씩 틀어졌다.
 const BPM = 180;
 const BEAT = 60 / BPM;
 /** 아래 빠름·늦음 막대에 그리는 범위 (ms) */
@@ -43,7 +45,7 @@ export class CalibrateScreen implements Screen {
   private nudgeBox!: HTMLElement;
   private raf = 0;
   /** 탭 오차 (ms, 엔진 시계 기준 — +면 늦게) 와 탭한 순간의 박 위치 */
-  private taps: { err: number; phase: number }[] = [];
+  private taps: { err: number; phase: number; t: number }[] = [];
   /** 탭 오차를 잴 때 가운데로 삼는 예상 지연 (ms) */
   private center = 0;
   private nextBeat = 0;
@@ -142,7 +144,7 @@ export class CalibrateScreen implements Screen {
   }
 
   /** 드럼이 울리는 동안 박마다 반 바퀴 도는 행성 (보정·확인 공통). */
-  private async startLoop(sound: boolean): Promise<void> {
+  private async startLoop(sound: boolean, rests = false): Promise<void> {
     await this.eng.resume();
     this.eng.cancelScheduled();
     this.eng.play(null, -0.6, 1, 1, 0.05);
@@ -151,9 +153,10 @@ export class CalibrateScreen implements Screen {
     const loop = () => {
       if (!this.mode) return;
       const t = this.eng.songTime();
+      (window as unknown as { __orbitCalTime?: number }).__orbitCalTime = t; // 자동 시험용
       if (sound) {
         while (this.nextBeat * BEAT < t + 0.3) {
-          if (this.nextBeat * BEAT > t - 0.02) this.sfx.hit(this.eng.ctxTimeForSong(this.nextBeat * BEAT), true, 'kick');
+          if (this.nextBeat * BEAT > t - 0.02 && !(rests && isRestBeat(this.nextBeat))) this.sfx.hit(this.eng.ctxTimeForSong(this.nextBeat * BEAT), true, 'kick');
           this.nextBeat++;
         }
       }
@@ -175,10 +178,11 @@ export class CalibrateScreen implements Screen {
     this.status.innerHTML = '';
     this.status.append(
       h('div', null, '드럼 소리에 맞춰 화면을 탭하거나 아무 키(스페이스·J·F 등)를 누르세요. 화면은 보지 말고 소리만 들으세요 — 처음 4번은 연습으로 버려요.'),
+      h('div', { class: 'dim', style: 'font-size:13px;margin-top:4px' }, '쿵 쿵 쿵 (쉼) — 소리가 쉬는 박에는 치지 마세요. 어느 박에 맞춰 쳤는지 알아내는 데 써요.'),
       h('div', { class: 'dim', style: 'font-size:13px;margin-top:4px' }, `${describeOutput()} · ${p ? `저장된 기기 오프셋 ${p.offset}ms` : '이 기기는 아직 보정 전'}`),
     );
     this.live.textContent = '';
-    await this.startLoop(true);
+    await this.startLoop(true, true);
   }
 
   /**
@@ -246,8 +250,16 @@ export class CalibrateScreen implements Screen {
     if (t < 0) return;
     // 예상 지연 앞뒤 반 박 안의 박에 맞춘다 (늦게 들리는 기기도 다음 박과 헷갈리지 않게)
     const k = Math.round((t * 1000 - this.center) / (BEAT * 1000));
-    this.taps.push({ err: (t - k * BEAT) * 1000, phase: t / BEAT });
+    this.taps.push({ err: (t - k * BEAT) * 1000, phase: t / BEAT, t: t * 1000 });
     if (this.taps.length > MAX_TAPS) this.taps.shift();
+    if (this.mode === 'tap') {
+      // 드럼 탭: 박 맞춤을 탭 전체로 다시 정한다 (연습 탭은 빼고 — 박에 들어가는 중이라 쉬는 박에 칠 수 있음)
+      const used = this.taps.slice(Math.min(WARMUP, Math.max(0, this.taps.length - 3)));
+      const B = BEAT * 1000;
+      const { offset } = resolveTapOffset(used.map((x) => x.t), B, outputLatencyMs());
+      // 모든 탭(연습 탭 포함)을 그 박 맞춤 기준 가장 가까운 박의 오차로
+      for (const x of this.taps) x.err = x.t - Math.round((x.t - offset) / B) * B;
+    }
     const counted = this.taps.length - WARMUP;
     if (counted <= 0) {
       this.live.textContent = `박자 맞추는 중… ${this.taps.length} / ${WARMUP}`;
