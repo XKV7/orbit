@@ -1,10 +1,9 @@
-import { currentProfile, describeOutput, deviceOffsetMs, isBluetooth, outputLatencyMs, saveDeviceProfile, setDeviceOffset } from '../audio/device';
+import { currentProfile, describeOutput, deviceOffsetMs, outputLatencyMs, saveDeviceProfile } from '../audio/device';
 import { audio } from '../audio/engine';
 import { Sfx } from '../audio/sfx';
 import { saveSettings, settings } from '../game/settings';
 import { ambient } from '../render/stage';
 import { h, show, type Screen } from './dom';
-import { offsetNudger } from './offsetUi';
 import { isRestBeat, resolveTapOffset, steadyMean } from '../core/offset';
 
 // 사용자 요청으로 180 BPM (예전 90). 박 간격이 333ms로 짧아 블루투스(수백 ms 늦게 들림)는 다음 박과 헷갈릴 수 있으므로,
@@ -37,12 +36,11 @@ const grade = (mad: number) => (mad < 8 ? 'A' : mad < 15 ? 'B' : mad < 25 ? 'C' 
  * 기기 오프셋은 판정과 화면을 함께 옮겨서, 화면을 따로 맞출 필요가 거의 없다.
  */
 export class CalibrateScreen implements Screen {
-  private mode: 'tap' | 'visual' | 'check' | null = null;
+  private mode: 'tap' | null = null;
   private canvas!: HTMLCanvasElement;
   private status!: HTMLElement;
   private live!: HTMLElement;
   private result!: HTMLElement;
-  private nudgeBox!: HTMLElement;
   private raf = 0;
   /** 탭 오차 (ms, 엔진 시계 기준 — +면 늦게) 와 탭한 순간의 박 위치 */
   private taps: { err: number; phase: number; t: number }[] = [];
@@ -65,11 +63,6 @@ export class CalibrateScreen implements Screen {
     if (t.closest?.('input, select, textarea')) return;
     e.preventDefault();
     if (e.repeat) return;
-    // 방향키: 미세조정 (←/→ 기기 오프셋, ↑/↓ 화면 미세 · Shift는 10ms씩)
-    if (e.key.startsWith('Arrow')) {
-      this.nudge(e.key, e.shiftKey ? 10 : 1);
-      return;
-    }
     if (e.key === 'Enter' && this.next && this.mode === null) {
       const n = this.next;
       this.next = null;
@@ -82,20 +75,6 @@ export class CalibrateScreen implements Screen {
     }
     this.tap(e.timeStamp);
   };
-  private nudge(key: string, step: number): void {
-    if (key === 'ArrowLeft' || key === 'ArrowRight') {
-      setDeviceOffset(Math.max(-200, Math.min(1000, deviceOffsetMs() + (key === 'ArrowRight' ? step : -step))));
-    } else {
-      settings.visualOffset = Math.max(-300, Math.min(450, settings.visualOffset + (key === 'ArrowUp' ? step : -step)));
-      saveSettings();
-    }
-    this.live.textContent = `기기 오프셋 ${deviceOffsetMs()}ms · 화면 미세 ${settings.visualOffset > 0 ? '+' : ''}${settings.visualOffset}ms`;
-    // 미세조정 칸이 열려 있으면 숫자도 새로
-    if (this.nudgeBox.childElementCount) {
-      this.nudgeBox.innerHTML = '';
-      this.nudgeBox.append(offsetNudger());
-    }
-  }
   private pointer = (e: PointerEvent) => {
     if ((e.target as HTMLElement).closest('button')) return;
     this.tap(e.timeStamp);
@@ -108,7 +87,6 @@ export class CalibrateScreen implements Screen {
     this.status = h('div', { style: 'text-align:center;max-width:560px;font-size:15px' });
     this.live = h('div', { style: 'font-size:16px;font-weight:700;min-height:22px' });
     this.result = h('div', { class: 'col', style: 'align-items:center;gap:8px' });
-    this.nudgeBox = h('div');
     this.canvas = h('canvas', { width: 640, height: 300, style: 'width:min(640px,94vw);height:auto' }) as HTMLCanvasElement;
     root.append(
       h(
@@ -131,10 +109,7 @@ export class CalibrateScreen implements Screen {
             'div',
             { class: 'row' },
             h('button', { class: 'btn primary', onclick: () => this.beginTap() }, '처음부터 보정'),
-            h('button', { class: 'btn', onclick: () => this.beginVisual() }, '화면만 다시'),
-            h('button', { class: 'btn', onclick: () => this.beginCheck() }, '확인·미세조정'),
           ),
-          this.nudgeBox,
         ),
       ),
     );
@@ -173,7 +148,6 @@ export class CalibrateScreen implements Screen {
     this.next = null;
     this.taps = [];
     this.result.innerHTML = '';
-    this.nudgeBox.innerHTML = '';
     const p = currentProfile();
     this.status.innerHTML = '';
     this.status.append(
@@ -185,67 +159,8 @@ export class CalibrateScreen implements Screen {
     await this.startLoop(true, true);
   }
 
-  /**
-   * 2단계 — 화면 맞추기: 소리 없이 행성이 위·아래 점에 닿는 순간 탭한다.
-   * 드럼 탭(1단계)에는 소리 지연 + 터치 지연이, 이 탭에는 화면 지연 + 터치 지연이 들어 있어
-   * 둘의 차이만큼만 화면을 늦추면 행성이 소리가 들리는 순간에 닿는다 (터치 지연 몫은 화면에서 빠진다).
-   */
-  private async beginVisual(): Promise<void> {
-    this.mode = 'visual';
-    this.center = settings.visualOffset;
-    this.next = null;
-    this.taps = [];
-    this.result.innerHTML = '';
-    this.nudgeBox.innerHTML = '';
-    this.status.innerHTML = '';
-    this.status.append(
-      h('div', { style: 'font-weight:700' }, '2단계 · 화면 맞추기'),
-      h('div', null, '소리 없이 굴러가요. 도는 행성이 다음 타일에 닿는 순간에 맞춰 탭하거나 키를 누르세요.'),
-    );
-    this.live.textContent = '';
-    await this.startLoop(false);
-  }
-
-  private finishVisual(lag: number, mad: number): void {
-    this.mode = null;
-    cancelAnimationFrame(this.raf);
-    this.eng.stop();
-    this.eng.cancelScheduled();
-    // 화면 미세 = 화면 쪽 지연 (게임에서 화면은 기기 오프셋 − 이 값만큼 늦춰 그린다)
-    settings.visualOffset = Math.max(-300, Math.min(450, Math.round(lag)));
-    saveSettings();
-    const shift = deviceOffsetMs() - settings.visualOffset;
-    this.draw(null);
-    this.status.innerHTML = '';
-    this.status.append(h('div', { style: 'font-size:18px;font-weight:700' }, mad >= 25 ? '맞췄어요 (탭이 들쭉날쭉해요 — 다시 해 보세요)' : '화면도 맞췄어요!'));
-    this.live.textContent = `화면 쪽 지연 ${settings.visualOffset}밀리초 · 정확도 ${grade(mad)}`;
-    this.result.innerHTML = '';
-    this.result.append(
-      h(
-        'div',
-        { class: 'dim', style: 'font-size:13px;text-align:center;max-width:520px' },
-        `게임에서 화면을 소리에 맞춰 ${Math.abs(shift)}ms ${shift >= 0 ? '늦춰' : '앞당겨'} 그려요. '확인·미세조정'에서 행성이 드럼과 같이 닿는지 보세요.`,
-      ),
-      h('button', { class: 'btn primary', onclick: () => this.beginCheck() }, '확인하기 (Enter)'),
-    );
-    this.next = () => void this.beginCheck();
-  }
-
-  /** 확인: 게임처럼 판정·화면에 기기 오프셋을 적용해 보여 준다 (행성이 드럼과 함께 닿으면 성공). */
-  private async beginCheck(): Promise<void> {
-    this.mode = 'check';
-    this.next = null;
-    this.taps = [];
-    this.result.innerHTML = '';
-    this.status.textContent = '도는 행성이 타일에 닿는 순간 드럼이 들리면 맞은 거예요. 어긋나 보이면 아래 버튼이나 키보드로 미세조정하세요 (←/→ 기기 오프셋, ↑/↓ 화면 미세, Shift = 10ms씩, R = 처음부터).';
-    this.live.textContent = '';
-    this.nudgeBox.innerHTML = '';
-    this.nudgeBox.append(offsetNudger());
-    await this.startLoop(true);
-  }
-
   private tap(ts: number): void {
-    if (this.mode !== 'tap' && this.mode !== 'visual') return;
+    if (this.mode !== 'tap') return;
     const t = this.eng.songTimeAtPerf(ts);
     if (t < 0) return;
     // 예상 지연 앞뒤 반 박 안의 박에 맞춘다 (늦게 들리는 기기도 다음 박과 헷갈리지 않게)
@@ -269,11 +184,10 @@ export class CalibrateScreen implements Screen {
     const m = steadyMean(recent);
     const md = median(recent);
     const mad = median(recent.map((e) => Math.abs(e - md)));
-    this.live.textContent = `${Math.round(m)}밀리초 · ${Math.min(counted, WINDOW)} / ${WINDOW}`;
+    this.live.textContent = `${Math.min(counted, WINDOW)} / ${WINDOW}`;
     // 최근 탭이 고르면 끝 (너무 오래 걸리면 최대 탭 수에서)
     if ((counted >= WINDOW && mad < STEADY_MAD) || this.taps.length >= MAX_TAPS) {
-      if (this.mode === 'visual') this.finishVisual(m, mad);
-      else this.finish(m, mad);
+      this.finish(m, mad);
     }
   }
 
@@ -301,26 +215,11 @@ export class CalibrateScreen implements Screen {
     const apply = () => {
       saveDeviceProfile(val, g);
       // 예전에 따로 맞춰 둔 입력·화면 오프셋은 기기 오프셋에 들어갔으니 0으로
-      const hadFine = settings.inputOffset !== 0 || settings.visualOffset !== 0;
       settings.inputOffset = 0;
       settings.visualOffset = 0;
       saveSettings();
-      this.result.innerHTML = '';
-      this.result.append(
-        h(
-          'div',
-          { class: 'dim', style: 'font-size:13px;text-align:center;max-width:520px' },
-          `${val}ms로 적용했어요. 이 값은 지금 갈래(${isBluetooth(outputLatencyMs()) ? '블루투스' : '스피커·유선'})의 오디오 기기에 저장돼요.` +
-            (hadFine ? ' 따로 맞춰 둔 입력·화면 오프셋은 0으로 되돌렸어요.' : ''),
-        ),
-        h(
-          'div',
-          { class: 'row' },
-          h('button', { class: 'btn primary', onclick: () => this.beginCheck() }, '확인하기 · Enter'),
-          h('button', { class: 'btn', onclick: () => this.beginVisual() }, '화면도 맞추기 (소리 없음)'),
-        ),
-      );
-      this.next = () => void this.beginCheck();
+      // 원작처럼 적용하면 바로 돌아간다 (화면 맞추기·미세조정 단계 없음)
+      void show(this.back());
     };
     this.result.append(
       h(
@@ -347,7 +246,7 @@ export class CalibrateScreen implements Screen {
     const cy = 120;
     g.clearRect(0, 0, W, H);
     // 확인 모드는 게임처럼 기기 오프셋·화면 미세를 적용해 그린다
-    const tr = t === null ? null : this.mode === 'check' ? t + (settings.visualOffset - deviceOffsetMs()) / 1000 : t;
+    const tr = t;
     const ph = tr === null ? 0 : Math.max(0, tr) / BEAT;
     const k = Math.floor(ph);
     const f = ph - k;
@@ -406,7 +305,7 @@ export class CalibrateScreen implements Screen {
     g.fillStyle = 'rgba(255,255,255,0.5)';
     g.fillText('← 빠름', bx + 20, by + 30);
     g.fillText('늦게 들림 →', bx + bw - 34, by + 30);
-    if (this.mode !== 'check') {
+    {
       this.taps.forEach((tp, i) => {
         g.fillStyle = i < WARMUP ? 'rgba(255,255,255,0.25)' : 'rgba(255,220,120,0.9)';
         g.fillRect(pos(tp.err) - 1, by - 10, 2, 20);
