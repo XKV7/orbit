@@ -89,7 +89,10 @@ const BIG_MOBILE = MOBILE && DEVICE_GB >= 6;
  * GPU에 올릴 그림 최대 크기 (넘으면 줄여서 올린다). 휴대폰은 큰 그림 수십 장이 한꺼번에 보이면
  * GPU 메모리가 모자라 그림이 통째로 안 그려지거나 화면이 꺼지므로 작게.
  */
-const MAX_TEX = LOW_GPU ? (MOBILE ? 1024 : 2048) : MOBILE ? (BIG_MOBILE ? 4096 : 2048) : 4096;
+/** 화면 긴 변 (실제 픽셀) — 태블릿은 2048보다 커서, 2048로 자르면 화면을 채우는 그림이 늘어나 흐렸다 */
+const SCREEN_PX =
+  typeof screen !== 'undefined' && typeof devicePixelRatio === 'number' ? Math.max(screen.width, screen.height) * devicePixelRatio : 0;
+const MAX_TEX = LOW_GPU ? (MOBILE ? 1024 : 2048) : MOBILE ? (BIG_MOBILE || SCREEN_PX > 2100 ? 4096 : 2048) : 4096;
 
 /** 한꺼번에 해독하는 그림 수 (휴대폰에서 수십 장을 동시에 풀면 메모리가 튄다) */
 const MAX_LOADING = MOBILE ? 3 : 4;
@@ -107,7 +110,7 @@ const UNLOAD_AFTER_MS = MOBILE ? 4000 : 20000;
 /** 미리 올리기: 전부 원본(최대 MAX_TEX)으로 올려도 예산의 이만큼 안이면 그대로 */
 const FULL_SHARE = 0.85;
 /** 그보다 크면 기본판을 예산의 이만큼 안으로 줄여 올리고, 나머지는 화면에서 크게 보일 때 키우는 데 쓴다 */
-const BASE_SHARE = 0.6;
+const BASE_SHARE = MOBILE ? 0.45 : 0.6;
 
 /** 불투명도 키 사이를 선형으로 (키가 없으면 1). */
 function alphaAt(keys: [number, number][] | undefined, t: number): number {
@@ -152,6 +155,8 @@ export class DecorationView {
   /** 키울 자리가 없어 미룬 그림 → 그때 시각 */
   private readonly upgradeHold = new Map<string, number>();
   private lastUpgrade = 0;
+  /** 지난 update 시각 — '지금 보이는 그림' = 지난 프레임에 쓴 그림 (프레임이 0.5초 넘게 걸려도 보이는 그림을 안 보이는 것으로 보지 않게) */
+  private lastFrame = 0;
   /** 월드 1단위가 화면에서 몇 픽셀인가 (카메라 확대·화면 해상도 포함) */
   private pxPerWorld = 1;
   private readonly queue: string[] = [];
@@ -192,6 +197,8 @@ export class DecorationView {
   private maskUsed = false;
   /** 픽셀 그대로 그릴 그림 이름 (원작 imageSmoothing 끔) */
   private readonly nearest = new Set<string>();
+  /** 밉맵 없이 크게 다시 올린 텍스처 */
+  private readonly noMip = new WeakSet<Texture>();
   /** 배경처럼 크게 쓰는 그림 이름 · 지금 크게 올라가 있는 그림 */
 
   /** 레벨 시작 카메라 줌 (월드 장식 lockScale 기준) */
@@ -376,10 +383,17 @@ export class DecorationView {
     // 2) 긴 변 상한: 전부 원본이 예산의 FULL_SHARE 안이면 그대로, 아니면 BASE_SHARE 안에 들게
     const bytesAt = (cap: number) => {
       let sum = 0;
-      for (const { w, h } of sizes.values()) {
+      for (const [name, { w, h }] of sizes) {
         const side = Math.max(w, h);
+        // build과 같은 셈: 픽셀 그림은 줄이지 않고 밉맵도 없음, 나머지는 밉맵 ×4/3
+        // (예전엔 밉맵을 빼고 셈해 기본판이 실제로 예산의 80%를 차지 → 크게 다시 올릴 자리가 없어 태블릿에서 큰 그림이 흐렸다)
+        if (this.nearest.has(name)) {
+          const k = Math.min(1, MAX_TEX / side);
+          sum += w * h * 4 * k * k;
+          continue;
+        }
         const k = Math.min(1, MAX_TEX / side, Math.max(MIN_SIDE, cap) / side);
-        sum += w * h * 4 * k * k;
+        sum += w * h * 4 * k * k * (4 / 3);
       }
       return sum;
     };
@@ -479,7 +493,7 @@ export class DecorationView {
    * 해독한 그림을 GPU에 올린다. 화면에서 실제로 보이는 크기(needSide)만큼만 — 5000px 그림도 화면에 1500px로 보이면
    * 그 해상도면 원본과 똑같이 보인다. 그래픽 메모리 예산을 넘으면 안 보이는 그림부터 내리고, 그래도 모자라면 줄인다.
    */
-  private build(name: string, img: HTMLImageElement, minSide = 0, replacing = 0, maxSide = Infinity): Texture {
+  private build(name: string, img: HTMLImageElement, minSide = 0, replacing = 0, maxSide = Infinity, noMip = false): Texture {
     const w = img.naturalWidth;
     const h = img.naturalHeight;
     const side = Math.max(w, h, 1);
@@ -490,7 +504,7 @@ export class DecorationView {
     const pixel = this.nearest.has(name);
     let k = pixel ? Math.min(1, MAX_TEX / side) : Math.min(1, MAX_TEX / side, target / side, Math.max(MIN_SIDE, maxSide) / side);
     // 밉맵(줄여 보일 때 쓰는 작은 단계들)은 그래픽 메모리를 1/3쯤 더 쓴다
-    const mip = pixel ? 1 : 4 / 3;
+    const mip = pixel || noMip ? 1 : 4 / 3;
     const want = w * h * 4 * k * k * mip;
     // replacing: 이 텍스처로 바꾸면 내려갈 예전 텍스처 크기 (자리로 친다)
     if (this.gpuBytes - replacing + want > TEX_BUDGET) this.evict(this.gpuBytes - replacing + want - TEX_BUDGET, performance.now());
@@ -520,8 +534,10 @@ export class DecorationView {
       this.addBytes(t, w * h * 4 * mip);
     }
     if (pixel) t.source.scaleMode = 'nearest';
-    // 큰 그림을 작게 보일 때 계단처럼 깨지지 않게 밉맵 (처음 올리기 전에 켜야 만들어진다)
-    else t.source.autoGenerateMipmaps = true;
+    // 큰 그림을 작게 보일 때 계단처럼 깨지지 않게 밉맵 (처음 올리기 전에 켜야 만들어진다).
+    // 크게 보여서 다시 올린 텍스처(noMip)는 거의 원래 크기로 보이므로 밉맵 없이 — 메모리 1/4 절약, 작아지면 기본판(밉맵 있음)으로 되돌린다
+    else if (!noMip) t.source.autoGenerateMipmaps = true;
+    if (noMip) this.noMip.add(t);
     return t;
   }
 
@@ -541,14 +557,20 @@ export class DecorationView {
       let bestCur: Texture | null = null;
       for (const [name, t] of this.tex) {
         if (!t || t === 'loading' || this.upgrading.has(name)) continue;
-        if (now - (this.lastUsed.get(name) ?? 0) > 500) continue; // 지금 안 보이는 그림은 나중에
+        if (!this.shownRecently(name, now)) continue; // 지금 안 보이는 그림은 나중에
         if (now - (this.upgradeHold.get(name) ?? -1e9) < 3000) continue; // 자리가 없어 실패한 직후
         const nat = this.nativeSide.get(name);
         const need = this.needSide.get(name);
         if (!nat || need === undefined) continue;
         const cur = Math.max(t.width, t.height);
+        // 밉맵 없이 크게 올린 텍스처가 절반 아래로 작아지면 기본판(밉맵 있음)으로 — 줄여 보일 때 깨지지 않게
+        const b = this.base.get(name);
+        if (b && b !== t && this.noMip.has(t) && need < cur * 0.5) {
+          this.swap(name, t, b);
+          continue;
+        }
         const goal = Math.min(nat, MAX_TEX, need * 1.15);
-        if (cur >= nat - 1 || cur >= goal * 0.85) continue;
+        if (cur >= nat - 1 || cur >= goal * 0.92) continue;
         const ratio = goal / cur;
         if (ratio > bestRatio) {
           bestRatio = ratio;
@@ -561,7 +583,8 @@ export class DecorationView {
       // 자리: 새 텍스처 크기 - 지금 텍스처 크기 (기본판은 그대로 두므로 빼지 않는다). 모자라면 안 보이는 그림부터 내린다
       const curBytes = this.texBytes.get(bestCur) ?? 0;
       const freed = this.base.get(best) === bestCur ? 0 : curBytes;
-      const extra = curBytes * bestRatio * bestRatio - freed;
+      // 새 텍스처는 밉맵 없음 (기본판이 밉맵이면 ×3/4)
+      const extra = curBytes * bestRatio * bestRatio * (this.noMip.has(bestCur) || this.nearest.has(best) ? 1 : 0.75) - freed;
       if (this.gpuBytes + extra > TEX_BUDGET) this.evict(this.gpuBytes + extra - TEX_BUDGET, now);
       // 그래도 지금보다 1.2배 넘게 키울 자리가 없으면 잠시 미룬다 (같은 크기로 다시 올리기만 반복하지 않게)
       if (TEX_BUDGET - this.gpuBytes < curBytes * 1.44 - freed) {
@@ -584,7 +607,7 @@ export class DecorationView {
           const old = this.tex.get(name);
           if (this.destroyed || !old || old === 'loading') return;
           const keep = this.base.get(name) === old;
-          const t = this.build(name, img, goal, keep ? 0 : (this.texBytes.get(old) ?? 0));
+          const t = this.build(name, img, goal, keep ? 0 : (this.texBytes.get(old) ?? 0), Infinity, true);
           this.upload(t);
           this.swap(name, old, t);
         },
@@ -647,13 +670,19 @@ export class DecorationView {
    * 예산을 넘을 때: 지금 화면에 안 쓰이는 그림을 오래된 것부터 need 바이트만큼 내린다.
    * 기본판이 있는 그림은 기본판으로 되돌리기만 한다 (기본판은 내리지 않는다).
    */
+  /** 0.5초 안에, 또는 지난 프레임에 화면에 쓴 그림 */
+  private shownRecently(name: string, now: number): boolean {
+    const last = this.lastUsed.get(name) ?? -1e9;
+    return now - last < 500 || last >= this.lastFrame;
+  }
+
   private evict(need: number, now: number): void {
     const cand: [string, number, number][] = [];
     for (const [name, t] of this.tex) {
       if (!t || t === 'loading') continue;
       if (this.base.get(name) === t) continue;
       const last = this.lastUsed.get(name) ?? 0;
-      if (now - last < 500) continue; // 지금 보이는 그림은 두고
+      if (this.shownRecently(name, now)) continue; // 지금 보이는 그림은 두고
       cand.push([name, last, this.texBytes.get(t) ?? 0]);
     }
     cand.sort((a, b) => a[1] - b[1]);
@@ -711,6 +740,7 @@ export class DecorationView {
     this.pxPerWorld = pxPerWorld;
     this.sweep(now);
     this.upgrade(now);
+    this.lastFrame = now;
     // 화면에 필요한 해상도는 이번 프레임에 보이는 장식으로 새로 잰다 (줄어들면 다음에 올릴 때만 반영)
     const need = new Map<string, number>();
     const hidden = (window as unknown as { __orbitHide?: Set<string> }).__orbitHide;
