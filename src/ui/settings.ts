@@ -1,7 +1,7 @@
 import { audio } from '../audio/engine';
 import { Sfx } from '../audio/sfx';
 import type { JudgeDifficulty } from '../core/judge';
-import { saveSettings, settings, type UserSettings } from '../game/settings';
+import { saveSettings, settings, type GraphicsMode, type UserSettings } from '../game/settings';
 import { currentProfile, describeOutput, deviceProfiles } from '../audio/device';
 import { ambient } from '../render/stage';
 import { CalibrateScreen } from './calibrate';
@@ -75,6 +75,20 @@ export class SettingsScreen implements Screen {
       h('option', { value: 'strict' }, '엄격 — 완벽 ±28ms'),
     );
     diff.value = settings.difficulty;
+    const gfx = h(
+      'select',
+      {
+        onchange: () => {
+          settings.graphics = gfx.value as GraphicsMode;
+          saveSettings();
+        },
+      },
+      h('option', { value: 'auto' }, '자동 (추천) — 느려지면 알아서 낮춤'),
+      h('option', { value: 'high' }, '높음 — 늘 최고 화질'),
+      h('option', { value: 'medium' }, '보통 — 화면 해상도 조금 낮춤'),
+      h('option', { value: 'low' }, '낮음 — 렉이 심할 때: 해상도 낮춤 + 빛 번짐·잡음 끔'),
+    );
+    gfx.value = settings.graphics;
 
     root.append(
       h(
@@ -125,6 +139,8 @@ export class SettingsScreen implements Screen {
             h('label', { class: 'row' }, toggle('lockAspect'), h('span', { class: 'dim' }, '원작 맵은 원작 모니터 화면(16:9)과 똑같은 범위만 보이게 — 남는 곳은 검은 띠, 작아질 수 있음')),
             h('label', null, '플레이 중 전체 화면'),
             h('label', { class: 'row' }, toggle('fullscreen'), h('span', { class: 'dim' }, '휴대폰·태블릿에서 플레이할 때 주소창과 아래 버튼을 숨겨 화면을 꽉 채움')),
+            h('label', null, '그래픽 품질'),
+            gfx,
             h('label', null, '효과 줄이기'),
             h('label', { class: 'row' }, toggle('reduceEffects'), h('span', { class: 'dim' }, '플래시·흔들림·화면 회전·잡음·글리치 끄기 (폰이 느리면 켜세요)')),
             h('label', null, '진행 정보'),

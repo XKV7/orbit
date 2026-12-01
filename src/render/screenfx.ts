@@ -111,24 +111,45 @@ uniform float uSharp;
 uniform float uManga;
 uniform vec3 uAura;
 uniform float uPlasma;
+uniform float uCmOn;
+uniform mat4 uCm;
+uniform vec4 uCmOff;
+uniform float uNoise;
+uniform float uSeed;
 
 vec2 toTex(vec2 s) { return s * uOutputFrame.zw * uInputSize.zw; }
-vec4 samp(vec2 s) { return texture(uTexture, clamp(toTex(s), uInputClamp.xy, uInputClamp.zw)); }
+// 색 행렬 (원작 순서대로 다른 효과보다 먼저 — 읽는 모든 점에 걸어야 색 번짐·선명하게가 따로 걸 때와 같다)
+vec4 cmap(vec4 c) {
+#ifdef F_CM
+  vec4 u = c;
+  if (u.a > 0.0) u.rgb /= u.a;
+  vec4 r = uCm * u + uCmOff;
+  return vec4(r.rgb * r.a, r.a);
+#else
+  return c;
+#endif
+}
+vec4 samp(vec2 s) { return cmap(texture(uTexture, clamp(toTex(s), uInputClamp.xy, uInputClamp.zw))); }
 
 void main() {
   vec2 s = vTextureCoord * uInputSize.xy / uOutputFrame.zw; // 화면 0~1
   vec2 s0 = s;
   // 화면 반복·흐름 (원작 ScreenTile·ScreenScroll): 음수 반복은 뒤집기
+#ifdef F_TILE
   if (uTile.x != 1.0 || uTile.y != 1.0 || uScroll.x != 0.0 || uScroll.y != 0.0) {
     s = fract((s - 0.5) * uTile + 0.5 + uScroll);
   }
+#endif
+#ifdef F_FISH
   if (uFish > 0.0) {
     vec2 d = s - 0.5;
     float r2 = dot(d, d);
     s = 0.5 + d * (1.0 - uFish * 0.9 * (0.5 - r2));
   }
+#endif
   // 블랙홀 (원작 BlackHole): 가운데로 빨려드는 굴절, 가운데는 검게
   float holeShade = 1.0;
+#ifdef F_HOLE
   if (uHole.w > 0.0) {
     float asp = uOutputFrame.z / uOutputFrame.w;
     vec2 hp = vec2(uHole.x, 1.0 - uHole.y);
@@ -140,7 +161,9 @@ void main() {
     // 가운데는 살짝만 어둡게 (검은 원판은 원작에선 배경 그림 쪽)
     holeShade = mix(0.75, 1.0, smoothstep(rad * 0.3, rad * 0.7, r));
   }
+#endif
   // 충격파 (원작 Distortion_ShockWave): 한 점에서 둥근 굴절 고리가 계속 퍼져 나간다
+#ifdef F_SHOCK
   if (uShock.w > 0.0) {
     float asp = uOutputFrame.z / uOutputFrame.w;
     vec2 sp = vec2(uShock.x, 1.0 - uShock.y);
@@ -154,41 +177,57 @@ void main() {
       s -= (d / max(r, 1e-3)) * sin(x / w * 3.14159) * 0.025 * a * uShock.w / vec2(asp, 1.0);
     }
   }
+#endif
   // 출렁이는 기운 (원작 Vision_Aura): 가운데에서 퍼지는 물결 굴절
+#ifdef F_AURA
   if (uAura.x > 0.0) {
     vec2 d = s - 0.5;
     float r = length(d);
     s += d / max(r, 1e-3) * sin(r * 40.0 - uTime * (1.0 + uAura.y * 4.0)) * 0.004 * uAura.x;
   }
+#endif
   // 플라스마는 화면도 살짝 일렁인다
+#ifdef F_PLASMA
   if (uPlasma > 0.0) s += vec2(sin(s.y * 11.0 + uTime * 1.3), cos(s.x * 9.0 - uTime)) * 0.005 * uPlasma;
+#endif
   // 물결 (원작 Waves): 가로로 출렁
+#ifdef F_WAVE
   if (uWave > 0.0) s.x += sin(s.y * 24.0 + uTime * 5.0) * 0.008 * uWave;
+#endif
   // 글리치: 가로 띠 몇 줄이 순간적으로 옆으로 밀린다
+#ifdef F_GLITCH
   if (uGlitch > 0.0) {
     float row = floor(s.y * 28.0);
     float r = fract(sin(row * 12.9898 + floor(uTime * 14.0) * 78.233) * 43758.5453);
     if (r > 1.0 - 0.3 * min(1.0, uGlitch)) s.x += (r - 0.85) * 0.25 * uGlitch;
   }
+#endif
+#ifdef F_PIXEL
   if (uPixel > 1.0) {
     vec2 px = uOutputFrame.zw;
     s = (floor(s * px / uPixel) + 0.5) * uPixel / px;
   }
+#endif
   vec4 c;
+#ifdef F_ABERR
   if (uAberr > 0.0) {
     vec2 o = vec2(uAberr / uOutputFrame.z, 0.0);
     vec4 m = samp(s);
     c = vec4(samp(s + o).r, m.g, samp(s - o).b, m.a);
-  } else {
-    c = samp(s);
   }
+#else
+    c = samp(s);
+#endif
   // 선명하게 (원작 Sharpen): 둘레와의 차이를 키워 윤곽을 세운다
+#ifdef F_SHARP
   if (uSharp > 0.0) {
     vec2 px = 1.0 / uOutputFrame.zw;
     vec3 n = samp(s + vec2(px.x, 0.0)).rgb + samp(s - vec2(px.x, 0.0)).rgb + samp(s + vec2(0.0, px.y)).rgb + samp(s - vec2(0.0, px.y)).rgb;
     c.rgb = clamp(c.rgb + (c.rgb * 4.0 - n) * uSharp * 0.5, 0.0, 1.0);
   }
+#endif
   // 빛 번짐: 주변의 밝은 부분을 모아 더한다 (원작 Bloom 근사)
+#ifdef F_BLOOM
   if (uBloom > 0.0) {
     vec3 acc = vec3(0.0);
     vec2 px = 1.0 / uOutputFrame.zw;
@@ -203,20 +242,37 @@ void main() {
     }
     c.rgb += acc * (uBloom / 8.0) * uBloomCol;
   }
+#endif
+  // 색 행렬·잡음 (따로 걸면 화면 전체를 한 번씩 더 그려서 여기서 함께 — 성능)
+#ifdef F_NOISE
+  if (uNoise > 0.0) {
+    float nd = (fract(sin(dot(gl_FragCoord.xy * uSeed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * uNoise;
+    c.rgb += nd * c.a;
+  }
+#endif
+#ifdef F_POSTER
   if (uPoster > 1.0) c.rgb = floor(c.rgb * uPoster + 0.5) / uPoster;
+#endif
+#ifdef F_SCAN
   if (uScan > 0.0) {
     float line = 0.5 + 0.5 * sin(s.y * uOutputFrame.w * 1.6 + uTime * 6.0);
     c.rgb *= 1.0 - uScan * 0.35 * line;
   }
+#endif
   // 옛 TV(원작 Arcade·Fisheye): 둥근 모서리 쪽이 어두워지고, 휘어진 화면 밖은 검게
+#ifdef F_VIG
   if (uVig > 0.0) {
     vec2 d = abs(s0 - 0.5) * 2.0;
     float edge = pow(d.x, 6.0) + pow(d.y, 6.0);
     c.rgb *= 1.0 - uVig * smoothstep(0.35, 1.0, edge);
   }
+#endif
+#ifdef F_FISH
   if (uFish > 0.0 && (s.x < 0.0 || s.y < 0.0 || s.x > 1.0 || s.y > 1.0)) c = vec4(0.0, 0.0, 0.0, 1.0);
+#endif
   c.rgb *= holeShade;
   // 암흑 물질 (원작 DarkMatter): 가운데를 도는 어두운 소용돌이와 보랏빛 가장자리
+#ifdef F_DARK
   if (uDark > 0.0) {
     float asp = uOutputFrame.z / uOutputFrame.w;
     vec2 d = (s0 - 0.5) * vec2(asp, 1.0);
@@ -228,12 +284,16 @@ void main() {
     float dm = clamp(band * fall * uDark, 0.0, 1.0);
     c.rgb = c.rgb * (1.0 - 0.75 * dm) + vec3(0.35, 0.1, 0.55) * pow(band, 6.0) * fall * 0.6 * uDark;
   }
+#endif
   // 출렁이는 기운의 가장자리 색 (원작 Aura 색)
+#ifdef F_AURA
   if (uAura.x > 0.0) {
     float e = smoothstep(0.25, 0.75, length(s0 - 0.5));
     c.rgb = mix(c.rgb, vec3(uAura.z), e * min(1.0, uAura.x) * 0.35);
   }
+#endif
   // 플라스마 (원작 Vision_Plasma): 대리석처럼 일렁이는 명암 무늬 (색은 바꾸지 않는다)
+#ifdef F_PLASMA
   if (uPlasma > 0.0) {
     vec2 q = s0 * vec2(uOutputFrame.z / uOutputFrame.w, 1.0) * 5.0;
     float t = uTime * 0.6;
@@ -241,7 +301,9 @@ void main() {
     float band = 0.5 + 0.5 * sin(v * 2.4);
     c.rgb = mix(c.rgb, c.rgb * (0.75 + 0.5 * band) + vec3(0.06 * band), uPlasma * 0.6);
   }
+#endif
   // 만화 집중선 번쩍임 (원작 Manga_FlashWhite): 가운데로 모이는 흰 선
+#ifdef F_MANGA
   if (uManga > 0.0) {
     vec2 d = (s0 - 0.5) * vec2(uOutputFrame.z / uOutputFrame.w, 1.0);
     float a = atan(d.y, d.x) / 6.2831853 + 0.5;
@@ -253,6 +315,7 @@ void main() {
     float line = step(0.5, rnd) * thin * smoothstep(0.22 + 0.25 * rnd, 0.75, length(d));
     c.rgb = mix(c.rgb, vec3(1.0), clamp(line * uManga * 0.8, 0.0, 1.0));
   }
+#endif
   finalColor = c;
 }`;
 
@@ -274,10 +337,34 @@ void main(void) {
   vTextureCoord = filterTextureCoord();
 }`;
 
+/**
+ * 쓰는 효과만 넣은 왜곡 셰이더 (효과 목록 → 프로그램, 한 번 만들면 재사용).
+ * 예전엔 모든 효과를 uniform 조건문으로 한 셰이더에 넣어 픽셀마다 다 거쳤다 — 조건이 꺼져 있어도 큰 셰이더는
+ * 폰 GPU에서 느리고, 소프트웨어 GPU에서는 색 행렬 하나만 써도 따로 거는 것보다 1.6배 느렸다.
+ */
+const distortPrograms = new Map<string, GlProgram>();
+function distortProgram(key: string): GlProgram {
+  let p = distortPrograms.get(key);
+  if (!p) {
+    const defs = key ? key.split(',').map((f) => `#define F_${f}\n`).join('') : '';
+    p = GlProgram.from({ vertex: VERT, fragment: defs + FRAG, name: `orbit-distort${key ? '-' + key.replace(/,/g, '-') : ''}`, preferredVertexPrecision: 'highp', preferredFragmentPrecision: 'highp' });
+    distortPrograms.set(key, p);
+  }
+  return p;
+}
+
 class DistortFilter extends Filter {
+  private key = '';
+  /** 이번 프레임에 쓰는 효과 (F_ 이름, 정해진 순서) */
+  use(flags: string[]): void {
+    const key = flags.join(',');
+    if (key === this.key) return;
+    this.key = key;
+    this.glProgram = distortProgram(key);
+  }
   constructor() {
     super({
-      glProgram: GlProgram.from({ vertex: VERT, fragment: FRAG, name: 'orbit-distort', preferredVertexPrecision: 'highp', preferredFragmentPrecision: 'highp' }),
+      glProgram: distortProgram(''),
       resources: {
         fx: new UniformGroup({
           uPixel: { value: 0, type: 'f32' },
@@ -301,12 +388,17 @@ class DistortFilter extends Filter {
           uManga: { value: 0, type: 'f32' },
           uAura: { value: new Float32Array([0, 0, 0]), type: 'vec3<f32>' },
           uPlasma: { value: 0, type: 'f32' },
+          uCmOn: { value: 0, type: 'f32' },
+          uCm: { value: new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]), type: 'mat4x4<f32>' },
+          uCmOff: { value: new Float32Array(4), type: 'vec4<f32>' },
+          uNoise: { value: 0, type: 'f32' },
+          uSeed: { value: 0.5, type: 'f32' },
         }),
       },
     });
   }
-  get u(): Record<string, number> & { uBloomCol: Float32Array; uTile: Float32Array; uScroll: Float32Array; uHole: Float32Array; uShock: Float32Array; uAura: Float32Array } {
-    return (this.resources.fx as { uniforms: Record<string, number> & { uBloomCol: Float32Array; uTile: Float32Array; uScroll: Float32Array; uHole: Float32Array; uShock: Float32Array; uAura: Float32Array } }).uniforms;
+  get u(): Record<string, number> & { uBloomCol: Float32Array; uTile: Float32Array; uScroll: Float32Array; uHole: Float32Array; uShock: Float32Array; uAura: Float32Array; uCm: Float32Array; uCmOff: Float32Array } {
+    return (this.resources.fx as { uniforms: Record<string, number> & { uBloomCol: Float32Array; uTile: Float32Array; uScroll: Float32Array; uHole: Float32Array; uShock: Float32Array; uAura: Float32Array; uCm: Float32Array; uCmOff: Float32Array } }).uniforms;
   }
 }
 
@@ -543,10 +635,9 @@ export class ScreenFx {
       const b = Math.min(2, bloom.intensity) * (reduce ? 0.3 : 1);
       m = mul(m, brightness(1 + 0.18 * b, bloom.color, 0.06 * b));
     }
-    if (m !== ID) {
-      this.cm.matrix = m as unknown as ColorMatrix;
-      out.push(this.cm);
-    }
+    const cmOn = m !== ID;
+    // 색 행렬은 맨 앞 (흐림 전) — 왜곡 셰이더를 어차피 쓰면 거기에 합친다 (아래)
+    const cmAt = out.length;
 
     // 효과 줄이기: 무거운 필터(흐림·잡음·왜곡)는 건너뛰고 색만
     // 효과 줄이기: 번쩍이고 지글거리는 효과(잡음·색 번짐·주사선·글리치)만 끄고,
@@ -569,12 +660,8 @@ export class ScreenFx {
 
     // 잡음
     const nz = any('Grain', 'Static', 'VHS', 'EightiesTV', 'FiftiesTV') + 0.3 * k('Compression') + 0.5 * k('Glitch');
-    if (nz > 0 && !reduce) {
-      // 원작 잡음은 은은하다 (트랙이 묻히지 않게)
-      this.noise.noise = Math.min(0.35, 0.1 * nz);
-      this.noise.seed = (timeSec * 7.31) % 1;
-      out.push(this.noise);
-    }
+    const noiseAmt = nz > 0 && !reduce ? Math.min(0.35, 0.1 * nz) : 0; // 원작 잡음은 은은하다 (트랙이 묻히지 않게)
+    const noiseSeed = (timeSec * 7.31) % 1;
 
     // 왜곡
     if (this.distort) {
@@ -619,7 +706,54 @@ export class ScreenFx {
       u.uBloomCol[0] = ((bloom.color >> 16) & 255) / 255;
       u.uBloomCol[1] = ((bloom.color >> 8) & 255) / 255;
       u.uBloomCol[2] = (bloom.color & 255) / 255;
-      if (u.uPixel > 0 || u.uAberr > 0 || u.uScan > 0 || u.uFish > 0 || u.uPoster > 0 || u.uVig > 0 || u.uBloom > 0 || u.uWave > 0 || u.uGlitch > 0 || u.uHole[3] > 0 || u.uShock[3] > 0 || u.uDark > 0 || u.uSharp > 0 || u.uManga > 0 || u.uAura[0] > 0 || u.uPlasma > 0 || tiled) out.push(this.distort);
+      const need = u.uPixel > 1 || u.uAberr > 0 || u.uScan > 0 || u.uFish > 0 || u.uPoster > 0 || u.uVig > 0 || u.uBloom > 0 || u.uWave > 0 || u.uGlitch > 0 || u.uHole[3] > 0 || u.uShock[3] > 0 || u.uDark > 0 || u.uSharp > 0 || u.uManga > 0 || u.uAura[0] > 0 || u.uPlasma > 0 || tiled;
+      // 색 행렬·잡음은 왜곡 셰이더에 합친다: 왜곡을 어차피 쓰거나, 둘 다 켜져 있으면 (화면 전체를 그리는 횟수가 줄어든다)
+      const merge = need || (cmOn && noiseAmt > 0);
+      u.uCmOn = merge && cmOn ? 1 : 0;
+      if (u.uCmOn) {
+        // ColorMatrix(행 우선 4×5) → mat4(열 우선) + 더하는 값
+        for (let r = 0; r < 4; r++) {
+          for (let c = 0; c < 4; c++) u.uCm[c * 4 + r] = m[r * 5 + c];
+          u.uCmOff[r] = m[r * 5 + 4];
+        }
+      }
+      u.uNoise = merge ? noiseAmt : 0;
+      u.uSeed = noiseSeed;
+      if (merge) {
+        // 쓰는 효과만 셰이더에 (순서는 F_ 블록 순서와 무관 — 이름 목록이 프로그램 열쇠)
+        const f: string[] = [];
+        if (tiled) f.push('TILE');
+        if (u.uFish > 0) f.push('FISH');
+        if (u.uHole[3] > 0) f.push('HOLE');
+        if (u.uShock[3] > 0) f.push('SHOCK');
+        if (u.uAura[0] > 0) f.push('AURA');
+        if (u.uPlasma > 0) f.push('PLASMA');
+        if (u.uWave > 0) f.push('WAVE');
+        if (u.uGlitch > 0) f.push('GLITCH');
+        if (u.uPixel > 1) f.push('PIXEL');
+        if (u.uAberr > 0) f.push('ABERR');
+        if (u.uSharp > 0) f.push('SHARP');
+        if (u.uBloom > 0) f.push('BLOOM');
+        if (u.uCmOn) f.push('CM');
+        if (u.uNoise > 0) f.push('NOISE');
+        if (u.uPoster > 1) f.push('POSTER');
+        if (u.uScan > 0) f.push('SCAN');
+        if (u.uVig > 0) f.push('VIG');
+        if (u.uDark > 0) f.push('DARK');
+        if (u.uManga > 0) f.push('MANGA');
+        this.distort.use(f);
+        out.push(this.distort);
+        return out;
+      }
+    }
+    if (cmOn) {
+      this.cm.matrix = m as unknown as ColorMatrix;
+      out.splice(cmAt, 0, this.cm);
+    }
+    if (noiseAmt > 0) {
+      this.noise.noise = noiseAmt;
+      this.noise.seed = noiseSeed;
+      out.push(this.noise);
     }
     return out;
   }

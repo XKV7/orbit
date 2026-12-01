@@ -28,7 +28,14 @@ export interface UserSettings {
   showStats: boolean;
   /** 판정 계기판 (친 타이밍 눈금·판정 수) */
   showHitMeter: boolean;
+  /**
+   * 그래픽 품질: auto = 느리면 알아서 낮춤, high = 늘 최고, medium = 화면 해상도 1.5배·흐림 계산 1/4,
+   * low = 화면 해상도 1배·빛 번짐·잡음·글리치 끔 (렉이 심한 태블릿·폰)
+   */
+  graphics: GraphicsMode;
 }
+
+export type GraphicsMode = 'auto' | 'high' | 'medium' | 'low';
 
 const KEY = 'orbit.settings.v1';
 const AT_KEY = 'orbit.settings.at';
@@ -60,6 +67,7 @@ export function defaultUserSettings(): UserSettings {
     showFps: false,
     showStats: true,
     showHitMeter: true,
+    graphics: 'auto',
   };
 }
 
@@ -115,6 +123,8 @@ export function applyRemoteSettings(remote: Record<string, unknown>, at: number)
     const v = remote[k];
     if (!(k in remote) || typeof v !== typeof d[k] || (typeof v === 'number' && !Number.isFinite(v))) continue;
     if (k === 'difficulty' && !['lenient', 'normal', 'strict'].includes(v as string)) continue;
+    // 그래픽 품질은 기기마다 (PC는 높음, 태블릿은 낮음처럼) — 온라인 동기화로 덮어쓰지 않는다
+    if (k === 'graphics') continue;
     cur[k] = v;
   }
   saveSettings(at, false);

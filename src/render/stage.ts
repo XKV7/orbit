@@ -454,6 +454,8 @@ export class Stage {
   // 예전엔 1단계부터 필터가 걸린 층 전체(타일 포함)를 낮은 해상도로 그려 빛 번짐이 있는 장면에서 타일이 뿌옇게 보였다.
   private quality = 0;
   private baseRes = 1;
+  /** 그래픽 품질 설정 (auto 말고는 단계 고정: high 0 · medium 2 · low 3) */
+  graphics: 'auto' | 'high' | 'medium' | 'low' = 'auto';
   /** 그래픽 메모리 부족으로 WebGL이 끊겼는지 */
   contextLost = false;
   private frameEma = 16;
@@ -469,23 +471,24 @@ export class Stage {
   /** 매 프레임 (게임 중에만): 걸린 시간(ms)과 필터가 켜져 있는지. */
   adaptQuality(frameMs: number, filtersOn: boolean): void {
     // 자동 시험: 화질 단계 고정 (window.__orbitQuality = 0~3)
-    const fixed = (window as unknown as { __orbitQuality?: number }).__orbitQuality;
+    const fixed = (window as unknown as { __orbitQuality?: number }).__orbitQuality ?? (this.graphics === 'auto' ? undefined : { high: 0, medium: 2, low: 3 }[this.graphics]);
     if (fixed !== undefined) {
       if (fixed !== this.quality) this.setQuality(fixed);
       return;
     }
     if (frameMs > 250) return; // 탭 전환·일시 멈춤은 무시
     this.frameEma += (frameMs - this.frameEma) * 0.05;
-    // 1단계는 필터가 있을 때만 효과가 있다. 화면 해상도(2·3단계)는 약 33fps보다 느릴 때만
+    // 1단계는 필터가 있을 때만 효과가 있다. 화면 해상도(2·3단계)는 약 40fps보다 느릴 때
+    // (예전 33fps 기준 — 40fps 안팎으로 끊기는 장면은 끝까지 낮추지 않아 '렉이 심하다')
     const next = this.quality === 0 && filtersOn ? 1 : Math.max(2, this.quality + 1);
-    const limit = next === 1 ? 25 : 30;
+    const limit = next === 1 ? 21 : 25;
     if (this.frameEma > limit && next <= 3 && (next > 1 || filtersOn)) this.slowMs += frameMs;
     else this.slowMs = Math.max(0, this.slowMs - frameMs);
     // 거의 화면 주기대로(약 55fps 이상) 도는 상태가 이어지면 한 단계 되돌린다 (60Hz 화면은 한 프레임이 16.7ms)
     if (this.quality > 0 && this.frameEma < 18) this.fastMs += frameMs;
     else this.fastMs = 0;
     const now = performance.now();
-    if (this.slowMs >= (next === 1 ? 2000 : 3000)) {
+    if (this.slowMs >= (next === 1 ? 1500 : 2500)) {
       this.slowMs = 0;
       this.fastMs = 0;
       this.frameEma = 16;
