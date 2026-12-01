@@ -58,11 +58,20 @@ describe('recordShift', () => {
 });
 
 describe('recording multi-hits and rests', () => {
-  it('turns near-simultaneous presses into a midspin (two keys at once)', () => {
+  it('turns near-simultaneous presses into a short spike tile (two keys at once, like original maps)', () => {
     const gaps = quantizeRecord([1, 2, 2.03, 3, 4, 4.02, 4.04, 5], 0.1, 0.1);
     expect(gaps).toEqual([1, 1, 0, 1, 1, 0, 0, 1]);
     const p = planRecording(gaps, { bpm: 120, dir: 'CW', heading: 0, existing: [{ x: 0, y: 0 }] });
-    expect(p.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor)).toEqual([2, 5, 6]);
+    expect(p.actions.some((a) => a.type === 'Midspin')).toBe(false);
+    // 동타 자리(2·5·6)는 거의 되돌아가는 짧은 회전 (가시) — 들어온 방향에서 5°~30°만 덜 돈다
+    const rel = (k: number) => {
+      const prev = k === 0 ? 0 : p.angles[k - 1];
+      return ((((prev + 180 - p.angles[k]) % 360) + 360) % 360);
+    };
+    for (const k of [2, 5, 6]) {
+      const t = rel(k);
+      expect(Math.min(t, 360 - t)).toBeLessThanOrEqual(30 + 1e-6);
+    }
   });
 
   it('uses a slower section instead of pauses for long rests', () => {
@@ -82,7 +91,8 @@ describe('recording: chosen events only', () => {
   it('uses everything by default', () => {
     const t = types(planRecording(gaps, o));
     expect(t.has('SetSpeed')).toBe(true);
-    expect(t.has('Midspin')).toBe(true);
+    // 동타는 미드스핀 이벤트 대신 짧은 가시 타일
+    expect(t.has('Midspin')).toBe(false);
   });
   it('leaves out each event that is switched off', () => {
     const allOn = { speed: true, twirl: true, pause: true, midspin: true };
