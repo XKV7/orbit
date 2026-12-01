@@ -214,7 +214,7 @@ export class DecorationView {
     // 레벨 시작 카메라 줌 (시작 상태로 바로 적용되는 카메라 이벤트)
     for (const v of chart.visual) {
       if (v.time > -1e8) break;
-      if (v.action.type === 'Camera' && v.action.zoom !== undefined) this.startZoom = v.action.zoom;
+      if (v.action.type === 'Camera' && v.action.zoom !== undefined) this.startZoom = Math.abs(v.action.zoom) || 1;
     }
     for (const d of tl.decos) {
       const o = this.makeObj(d);

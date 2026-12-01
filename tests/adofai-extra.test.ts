@@ -219,4 +219,17 @@ describe('원작 이벤트: 홀드·자동 진행·공전 곡선·조건 연출'
     expect(tl.decos[0].ox).toBeCloseTo(-100, 5);
     expect(tl.decos[0].oy).toBeCloseTo(100, 5);
   });
+
+  it('음수 카메라 줌 = 화면 뒤집기 (절댓값 배율, 부호 유지)', () => {
+    const r = level({
+      angleData: [0, 0, 0],
+      actions: [
+        { floor: 1, eventType: 'MoveCamera', duration: 0, zoom: -300 },
+        { floor: 2, eventType: 'MoveCamera', duration: 0, zoom: 200 },
+      ],
+    });
+    const cams = r.level.actions.filter((a) => a.type === 'Camera').map((a) => (a.type === 'Camera' ? a.zoom : null));
+    expect(cams[0]).toBeCloseTo(-1 / 3, 5); // 예전: 1로 잘라 100배 → 상한 20
+    expect(cams[1]).toBeCloseTo(0.5, 5);
+  });
 });
