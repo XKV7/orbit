@@ -486,12 +486,16 @@ export class DecorationView {
     this.nativeSide.set(name, side);
     const need = this.needSide.get(name);
     const target = Math.max(minSide, need !== undefined ? need * 1.15 : side, MIN_SIDE);
-    let k = Math.min(1, MAX_TEX / side, target / side, Math.max(MIN_SIDE, maxSide) / side);
-    const want = w * h * 4 * k * k;
+    // 픽셀 그림(원작 imageSmoothing 끔)은 줄여 올리면 픽셀 그대로 다시 늘려 블록처럼 뭉개졌다 → 최대 크기 안이면 원본 그대로
+    const pixel = this.nearest.has(name);
+    let k = pixel ? Math.min(1, MAX_TEX / side) : Math.min(1, MAX_TEX / side, target / side, Math.max(MIN_SIDE, maxSide) / side);
+    // 밉맵(줄여 보일 때 쓰는 작은 단계들)은 그래픽 메모리를 1/3쯤 더 쓴다
+    const mip = pixel ? 1 : 4 / 3;
+    const want = w * h * 4 * k * k * mip;
     // replacing: 이 텍스처로 바꾸면 내려갈 예전 텍스처 크기 (자리로 친다)
     if (this.gpuBytes - replacing + want > TEX_BUDGET) this.evict(this.gpuBytes - replacing + want - TEX_BUDGET, performance.now());
     const room = TEX_BUDGET - this.gpuBytes + replacing;
-    if (want > room) {
+    if (want > room && !pixel) {
       const minK = Math.min(1, MIN_SIDE / side);
       k = Math.max(minK, k * Math.sqrt(Math.max(0, room) / want));
     }
@@ -503,18 +507,21 @@ export class DecorationView {
       cv.height = Math.max(1, Math.round(h * k));
       const g = cv.getContext('2d');
       if (g) {
-        g.imageSmoothingQuality = 'high';
+        if (pixel) g.imageSmoothingEnabled = false;
+        else g.imageSmoothingQuality = 'high';
         g.drawImage(img, 0, 0, cv.width, cv.height);
       }
       t = Texture.from(cv);
       this.texFactor.set(t, w / cv.width);
       this.stats.shrunk++;
-      this.addBytes(t, cv.width * cv.height * 4);
+      this.addBytes(t, cv.width * cv.height * 4 * mip);
     } else {
       t = Texture.from(img);
-      this.addBytes(t, w * h * 4);
+      this.addBytes(t, w * h * 4 * mip);
     }
-    if (this.nearest.has(name)) t.source.scaleMode = 'nearest';
+    if (pixel) t.source.scaleMode = 'nearest';
+    // 큰 그림을 작게 보일 때 계단처럼 깨지지 않게 밉맵 (처음 올리기 전에 켜야 만들어진다)
+    else t.source.autoGenerateMipmaps = true;
     return t;
   }
 
