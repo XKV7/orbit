@@ -858,6 +858,8 @@ export function planPath(
     holds?: Set<number>;
     /** 이어 붙이기(녹화): 이미 있는 타일 자리(마지막 = 출발 타일)와 그 타일로 들어온 방향 — 그 타일들 위로도 지나가지 않게 */
     seed?: { xs: number[]; ys: number[]; heading: number };
+    /** 회전 방향(Twirl)을 바꾸지 않는다 (녹화에서 트윌을 뺐을 때) */
+    noTwirl?: boolean;
   } = {},
 ): PathPlan {
   const split0 = (x: number) => (x <= 2 + 1e-9 ? { turn: x, pause: 0 } : { turn: x - 2 * Math.ceil((x - 2) / 2 - 1e-9), pause: 2 * Math.ceil((x - 2) / 2 - 1e-9) });
@@ -933,7 +935,7 @@ export function planPath(
         const alt = angleOf(h, false, t, flipDir(dd));
         const ax = x + TILE_LEN * Math.cos(degToRad(alt));
         const ay = y + TILE_LEN * Math.sin(degToRad(alt));
-        if (clash(ax, ay)) return j;
+        if (extra.noTwirl || clash(ax, ay)) return j;
         a = alt;
         dd = flipDir(dd);
         nx = ax;
@@ -970,7 +972,7 @@ export function planPath(
     for (const m of ms) {
       const { turn, pause } = split(g * m, k);
       const straight = Math.abs(turn - 1) < 1e-9 || Math.abs(turn - 2) < 1e-9;
-      for (const d of straight ? [dir] : [dir, flipDir(dir)]) {
+      for (const d of straight || extra.noTwirl ? [dir] : [dir, flipDir(dir)]) {
         const angle = angleOf(heading, k === 0 && !seed, turn, d);
         const free = run(k, angle, m, d);
         // 구간 배율이 정해져 있으면 거기서 벗어나는 데 큰 비용 (겹침을 피할 때만)
@@ -1211,14 +1213,30 @@ export function recordShift(beats: number[]): number {
   return Math.round(best * 1000) / 1000;
 }
 
+/** 녹화 '정리' 모드가 넣을 수 있는 이벤트 (끄면 그 이벤트 없이 만든다) */
+export interface RecordAllow {
+  /** 속도 변경 (SetSpeed) */
+  speed: boolean;
+  /** 회전 방향 바꾸기 (Twirl) */
+  twirl: boolean;
+  /** 일시 공전 (Pause) */
+  pause: boolean;
+  /** 동타 (Midspin) */
+  midspin: boolean;
+}
+export const ALL_RECORD_EVENTS: RecordAllow = { speed: true, twirl: true, pause: true, midspin: true };
+
 /**
  * 녹화 길 정리: 반박보다 촘촘하면 구간별 속도 변경으로 길을 펴고(번잡한 45° 소용돌이 대신), 회전 방향(Twirl)을 골라
  * 지나온 길 · 이미 있던 타일 위로 지나가지 않게 배치한다. quick = 녹화 중 미리보기 (한 가지만 계산).
  */
 export function planRecording(
   gaps: number[],
-  o: { bpm: number; dir: Dir; heading: number; existing: { x: number; y: number }[]; maxBpm?: number; quick?: boolean },
+  o: { bpm: number; dir: Dir; heading: number; existing: { x: number; y: number }[]; maxBpm?: number; quick?: boolean; allow?: RecordAllow },
 ): RecordPlan {
+  const allow = { ...ALL_RECORD_EVENTS, ...o.allow };
+  // 동타(미드스핀)를 뺐으면 함께 누른 키는 한 번으로
+  if (!allow.midspin) gaps = gaps.filter((g, k) => g > 0 || k === 0);
   if (!gaps.length) return { angles: [], actions: [], overlaps: 0, gaps };
   const maxBpm = o.maxBpm ?? 250;
   // 원작 맵 6개(ofnr·Cardboard·Phantigma·QuomodocunquizE·CAT ROTATION·scam)를 세어 보니 일시 공전(Pause)은 100타일당 0~0.5개뿐
@@ -1235,12 +1253,14 @@ export function planRecording(
   const g2 = gaps.map((g, k) => (g > 0 ? g : nextNonZero(k)));
   const fine = g2.some((g) => g < 0.5 - 1e-9);
   const long = g2.some((g) => g > 2 + 1e-9);
-  const useMults = fine || long;
-  const fixed = useMults ? chooseMults(g2, 14, ms, 12) : gaps.map(() => 1);
+  // 속도 변경을 뺐으면 원래 속도로만 (촘촘하면 뾰족한 각, 2박 넘는 쉼은 일시 공전)
+  // 일시 공전을 뺐으면 긴 쉼은 속도를 늦춰서 (둘 다 빼면 2박 넘는 쉼은 어쩔 수 없이 일시 공전)
+  const useMults = allow.speed && (fine || long);
+  const fixed = useMults ? chooseMults(g2, 14, ms, allow.pause ? 12 : 1000) : gaps.map(() => 1);
   const seed = { xs: o.existing.map((p) => p.x), ys: o.existing.map((p) => p.y), heading: o.heading };
   const nEx = o.existing.length;
   const build = (la: number, useFixed: boolean) => {
-    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, useMults ? ms : [1], { seed, zero });
+    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, useMults ? ms : [1], { seed, zero, noTwirl: !allow.twirl });
     // 각도
     const tw = new Set(p.twirls);
     const angles: number[] = [];
