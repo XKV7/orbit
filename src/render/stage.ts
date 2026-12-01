@@ -285,6 +285,8 @@ export class Stage {
         tex.destroy(true);
         return null;
       }
+      // 배경 그림을 화면보다 작게 보일 때 계단처럼 깨지지 않게 밉맵 (올리기 전에 켜야 만들어진다)
+      tex.source.autoGenerateMipmaps = true;
       try {
         (this.app.renderer as unknown as { texture: { initSource(s: unknown): void } }).texture.initSource(tex.source);
         // 줄여 그린 캔버스는 올린 뒤 비운다 (메모리에 두 번 남지 않게)
