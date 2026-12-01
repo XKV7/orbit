@@ -585,7 +585,9 @@ export class ScreenFx {
       u.uScan = reduce ? 0 : Math.min(1, 0.4 * any('Arcade', 'VHS', 'EightiesTV', 'FiftiesTV', 'LED'));
       // 원작 어안(Fisheye)은 세기 50에서도 가장자리가 살짝 휘는 정도
       u.uFish = Math.min(1.5, k('Fisheye')) * 0.35;
-      u.uPoster = k('Posterize') > 0 ? Math.max(2, 10 - 6 * Math.min(1, k('Posterize'))) : 0;
+      // 색 단계: 세기 1 ≈ 12단계, 2 ≈ 8단계 (예전 세기 1 = 4단계는 구름·그라데이션 그림이 계단처럼 뭉개졌다 —
+      // linear ring은 Posterize 100~200%를 몇 분씩 켜 둔다. 원작 값은 녹화로 확인 못 함)
+      u.uPoster = k('Posterize') > 0 ? Math.max(6, 32 / (1 + 1.6 * k('Posterize'))) : 0;
       u.uTime = timeSec;
       u.uVig = Math.min(1, Math.max(k('Arcade'), 0.3 * k('Fisheye'), k('VHS'), k('EightiesTV'), k('FiftiesTV'), k('Vignette')) * 0.7);
       u.uWave = Math.min(3, k('Waves'));

@@ -92,6 +92,16 @@ const num = (v: unknown, d: number): number => (typeof v === 'number' && Number.
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 /** 연출 지속 시간 (박): 0 ~ 한계. */
 const dur = (v: unknown, d: number): number => Math.max(0, Math.min(MAX_EFFECT_BEATS, num(v, d)));
+/**
+ * 원작 카메라 줌(%) → 배율. 음수 줌은 원작(유니티 정사영 카메라 크기가 음수)에서 화면이 위아래·좌우로 뒤집힌 채(=180° 회전)
+ * 그 크기로 보인다 → 부호를 남겨 두고 게임이 절댓값 배율 + 180° 회전으로 그린다.
+ * (linear ring 끝 −300%: 예전엔 1로 잘라 100배 → 상한 20배로 화면이 엄청 확대됐다)
+ */
+export function adofaiZoom(z: number): number {
+  const k = Math.max(0.05, Math.min(20, 100 / Math.max(1, Math.abs(z))));
+  return z < 0 ? -k : k;
+}
+
 const onOff = (v: unknown): boolean => v === true || v === 'Enabled' || v === 'enabled';
 
 /** <color=#fff>…</color> 같은 서식 태그 제거. */
@@ -787,7 +797,7 @@ export function convertAdofai(text: string): AdofaiResult {
     if (rel === 'Tile') cam.tile = 0;
     if (Array.isArray(s.position)) cam.offset = [num(s.position[0], 0) * TILE_LEN, num(s.position[1], 0) * TILE_LEN];
     if (s.rotation !== undefined) cam.rotation = num(s.rotation, 0);
-    if (s.zoom !== undefined) cam.zoom = Math.max(0.05, Math.min(20, 100 / Math.max(1, num(s.zoom, 100))));
+    if (s.zoom !== undefined) cam.zoom = adofaiZoom(num(s.zoom, 100));
     actions.push(cam);
   }
   if (s.trackAnimation !== undefined || s.trackDisappearAnimation !== undefined) {
@@ -935,7 +945,7 @@ export function convertAdofai(text: string): AdofaiResult {
       }
       case 'MoveCamera': {
         const cam: Action = { floor, type: 'Camera', duration: dur(e.duration, 1) };
-        if (e.zoom !== undefined && e.zoom !== null) cam.zoom = Math.max(0.05, Math.min(20, 100 / Math.max(1, num(e.zoom, 100))));
+        if (e.zoom !== undefined && e.zoom !== null) cam.zoom = adofaiZoom(num(e.zoom, 100));
         if (e.rotation !== undefined && e.rotation !== null) cam.rotation = num(e.rotation, 0);
         // 빈 축(null)은 그 축을 그대로 둔다 (ofnr 10582: y만 바꾸는 이벤트가 x를 0으로 되돌려 마법진이 화면 오른쪽으로 치우쳤다)
         if (Array.isArray(e.position) && e.position.some((v) => v !== null && v !== undefined)) {

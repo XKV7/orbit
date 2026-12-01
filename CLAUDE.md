@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (247개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (248개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 247개 통과)
+npx vitest run         # 테스트 (현재 248개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -121,6 +121,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 - 불투명도 100% 초과(MoveDecorations·MoveTrack, 최대 2000%) = 검은 바탕에 색을 그만큼 곱한 것처럼 하얗게 타오름 (ofnr 7:21 네온 묶음 1200%→100%).
 - MoveCamera position의 빈 축(null)은 그 축을 그대로 두고, 그 축의 진행 중인 이동도 계속된다 (ofnr 10582: y만 바꾸는 이벤트가 x 이동을 끊어 마법진이 치우쳤다). **MoveDecorations도 같다** (#117, Sonder 꼭짓점).
 - 1% 미만의 BPM 변화에는 속도 아이콘을 그리지 않는다 (ofnr 1:20 고리).
+- **음수 카메라 줌** = 그 절댓값 배율 + 화면 180° 뒤집기 (#120, linear ring 끝 −300%).
 - 원작 녹화 배율 주의: 원작은 플레이어의 에디터 줌(userSizeMultiplier)이 플레이에도 적용되고, 사용자 녹화는 폰으로 유튜브를 찍어 파일마다 확대가 다르다 → 같은 녹화 안의 상대 크기로만 비교 (ofnr 7:2x는 우리 화면을 1.47배 키워 겹치면 맞음).
 - 원작 녹화 HUD 아래 숫자 줄은 판정 개수(너무 빠름·빠름·약간 빠름·완벽·약간 느림·느림·너무 느림·놓침…) — 원작은 **미드스핀도 판정 하나로 센다**. 이걸 더하면 ofnr 타이밍은 원작과 1초 안으로 일치.
 - 확장자 없는 장식 그림 이름('============= ACT 0' 같은 구분용)은 그림 없음. AddObject 타일도 8자리 색 알파·trackOpacity 반영.
@@ -167,7 +168,8 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
-**원작 레벨 재현 · 원작 규칙 (#71~#119)**
+**원작 레벨 재현 · 원작 규칙 (#71~#120)**
+- #120 linear ring - deleted (사용자: 그림 깨짐·마지막 줌 문제): ① 끝(702번 타일)의 MoveCamera 줌이 음수(−300·−250·−200) — 예전엔 1로 잘라 100배→상한 20배로 엄청 확대 → `adofaiZoom`이 부호를 남기고 게임이 절댓값 배율 + 180° 회전으로 그림(원작 유니티 정사영 크기가 음수면 화면이 뒤집힘), 검증 범위 −20~20 ② 레거시 Posterize가 세기 1에서 채널당 4단계라 구름 그림이 계단처럼 뭉개짐(이 맵은 100~200%를 몇 분씩 켬) → 세기 1 ≈ 12단계·2 ≈ 8단계(`32/(1+1.6k)`, 최소 6). 원작 값은 녹화로 확인 못 함. 브라우저 전·후 0:30·2:00 비교.
 - #119 그림이 픽셀처럼 깨짐 (사용자): ① 장식·배경 그림에 밉맵(`autoGenerateMipmaps`, 처음 올리기 전에 켜야 생김) — 큰 그림을 작게 보일 때 계단·물결무늬로 깨졌다(시험: 1024px 동심원 줄무늬를 250px로 → 예전 굵은 물결, 새 버전 고르게). 그래픽 메모리 4/3배로 예산 계산 ② 원작 imageSmoothing 끔(픽셀 그림)은 메모리 때문에 줄여 올리지 않음(MAX_TEX 넘을 때만, 그때도 픽셀 섞지 않고 줄임) — 줄였다가 nearest로 늘리면 블록처럼 뭉개졌다.
 - #118 보정 비트 2배 (사용자 요청): 90 → 180 BPM(박 간격 333ms). 짧은 박에서 블루투스 지연이 다음 박과 헷갈리지 않게 탭 오차를 '브라우저가 알려 준 출력 지연' 앞뒤 반 박 안에서 잰다(`center`, 예전 보정값 기준이면 잘못된 값이 한 박씩 밀려 이어질 수 있어 쓰지 않음). 화면 맞추기는 지금 화면 미세값 기준. 브라우저 시험: 333ms 간격 탭으로 정확도 A 종료.
 - #117 Sonder - Shirobon 사각형 꼭짓점이 이상하게 움직임: 꼭짓점 조각에 x·y 태그가 함께 붙어 가로만(`[-1, null]`)·세로만(`[null, 1]`) 옮기는 MoveDecorations가 겹치는데, 빈 축을 '시작 값'으로 매 프레임 되써 넣어 진행 중인 다른 축 이동을 멈췄다 → 빈 축은 아예 건드리지 않음(위치·크기·패럴랙스·기준점 모두). 테스트 추가(예전 코드면 x가 −50에서 멈춤), 브라우저 전·후 비교로 사각형이 깔끔하게 커짐. ofnr 시계(흰 눈금 12개, `rz000`)는 원작 녹화와 재 보니 원작도 초당 약 6° 시계 방향으로 돎(우리 5.5°) — 버그 아님.
@@ -218,7 +220,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 
 **그 이전**: 기본 게임(궤도 회전·판정·타일), 레벨 에디터(방향 패드·타임라인·파형), 곡에서 자동 생성, 동영상→mp3 변환, 온라인(Firebase 로그인·업로드·순위·동기화).
 
-**시험한 원작 레벨**: Sonder - Shirobon(879타일, 244 BPM, 복도 벽 장식 맵), Hello (BPM) 2025/2026, Phantigma(AWC2026 결승 타이브레이커, 대회판·일반판), BIKE - Tanger, Plum - Timeline, R(원작 월드), Once Forgotten, Nothing Remains(AWC2026, 'ofnr', 13330타일, 10분 반, wav), Camellia - QuomodocunquizE(6450타일), Cardboard Box - The Limit Does Not Exist(1360타일, zip에 backup.adofai 같이 있음 — backup 아닌 쪽을 고름), katagiri - CAT ROTATION(AWC2026, 2544타일, 262 BPM, main·backup 같은 내용), 메가믹스(10분, 사용자가 잘 된다고 보고).
+**시험한 원작 레벨**: linear ring - deleted [Featured](718타일, 75.5 BPM, 4096px 그림 3장·필터 785개), Sonder - Shirobon(879타일, 244 BPM, 복도 벽 장식 맵), Hello (BPM) 2025/2026, Phantigma(AWC2026 결승 타이브레이커, 대회판·일반판), BIKE - Tanger, Plum - Timeline, R(원작 월드), Once Forgotten, Nothing Remains(AWC2026, 'ofnr', 13330타일, 10분 반, wav), Camellia - QuomodocunquizE(6450타일), Cardboard Box - The Limit Does Not Exist(1360타일, zip에 backup.adofai 같이 있음 — backup 아닌 쪽을 고름), katagiri - CAT ROTATION(AWC2026, 2544타일, 262 BPM, main·backup 같은 내용), 메가믹스(10분, 사용자가 잘 된다고 보고).
 
 ## 8. 현재 상황 / 남은 일 (2026-11 기준)
 

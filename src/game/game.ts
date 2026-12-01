@@ -402,7 +402,7 @@ export class Game {
     const p = this.track.pos(floor);
     this.camPivot = { x: p.x, y: p.y };
     const c0 = cameraCenter(this.timeline.camera, { x: p.x, y: -p.y });
-    stage.camera.snap(c0.x, -c0.y, this.timeline.camera.zoom, this.timeline.camera.rotation);
+    stage.camera.snap(c0.x, -c0.y, Math.abs(this.timeline.camera.zoom) || 1, this.timeline.camera.rotation + (this.timeline.camera.zoom < 0 ? 180 : 0));
     this.state = 'playing';
   }
 
@@ -952,7 +952,9 @@ export class Game {
     const cc = cameraCenter(cam, { x: this.camPivot.x, y: -this.camPivot.y });
     const px0 = stage.camera.x;
     const py0 = stage.camera.y;
-    stage.camera.snap(cc.x, -cc.y, cam.zoom, reduce ? 0 : cam.rotation);
+    // 음수 줌(원작 화면 뒤집기) = 절댓값 배율 + 180° 회전
+    const flip = cam.zoom < 0;
+    stage.camera.snap(cc.x, -cc.y, Math.abs(cam.zoom) || 1, (reduce ? 0 : cam.rotation) + (flip ? 180 : 0));
     const sc = stage.baseScale * stage.camera.zoom;
     const motion = dt > 0 ? { x: ((stage.camera.x - px0) * sc) / dt, y: ((stage.camera.y - py0) * sc) / dt } : { x: 0, y: 0 };
     stage.camera.shakeX = reduce ? 0 : tl.shakeX;
