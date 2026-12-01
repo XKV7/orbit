@@ -907,6 +907,9 @@ export class Game {
     this.overloadT = tr;
     const tl = this.timeline;
     const reduce = settings.reduceEffects;
+    // 그래픽 품질 '낮음': 빛 번짐·잡음·색 번짐·글리치처럼 화면 전체를 여러 번 그리는 효과를 끈다 (레벨 모습을 만드는 흐림·색은 남김)
+    const lite = reduce || settings.graphics === 'low';
+    stage.graphics = settings.graphics;
     // 잔상(원작 HallOfMirrors)은 화면을 지우지 않는 것 — 배경 그림·영상이 있으면 원작도 매 프레임 그것이 화면을 다시 덮어
     // 잔상이 남지 않는다. 우리처럼 트랙 층만 계속 겹치면 반투명 구름·노이즈가 쌓여 불투명한 회색이 됐다 (Plum - Timeline)
     stage.setMirrors(tl.mirrors && !reduce && !tl.bgImage && !tl.bgVideo);
@@ -973,19 +976,19 @@ export class Game {
     // 흐림·빛 번짐 계산 해상도 (자동 화질) — 바탕은 늘 화면 해상도
     this.screenFx.soft = stage.softScale;
     if (this.backFx) this.backFx.soft = stage.softScale;
-    const glowFs = this.screenFx.worldFilters(tl.bloom, reduce, this.chart.level.settings.glow ?? 1);
+    const glowFs = this.screenFx.worldFilters(tl.bloom, lite, this.chart.level.settings.glow ?? 1);
     const wideGlow = this.screenFx.bloomWide(tl.bloom);
     const worldFs = wideGlow ? [] : glowFs;
     stage.setWorldFilters(worldFs);
     const scroll: [number, number] = [tl.screenScroll[0] * tr, tl.screenScroll[1] * tr];
-    const screenFs = this.screenFx.filters(tl.filters, tl.bloom, tr, reduce, motion, { tile: tl.screenTile, scroll });
+    const screenFs = this.screenFx.filters(tl.filters, tl.bloom, tr, lite, motion, { tile: tl.screenTile, scroll });
     if (wideGlow) screenFs.push(...glowFs);
     stage.setScreenFilters(screenFs);
     let backN = 0;
     if (this.backFx) {
       const bm = new Map<string, FilterState>();
       for (const [k, v] of tl.filters) if (k.startsWith('bg:')) bm.set(k.slice(3), v);
-      const backFs = bm.size ? this.backFx.filters(bm, { intensity: 0, threshold: 1, color: 0xffffff }, tr, reduce) : [];
+      const backFs = bm.size ? this.backFx.filters(bm, { intensity: 0, threshold: 1, color: 0xffffff }, tr, lite) : [];
       stage.setBackFilters(backFs);
       backN = backFs.length;
     }
