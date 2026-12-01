@@ -219,7 +219,7 @@ export function overlapsBesidesMultiHits(path: number[], midspins: number[]): nu
   for (const m of ms) {
     const c = chains[chains.length - 1];
     if (c && m === c[1]) c[1] = m + 1;
-    else chains.push([m - 1, m + 1]);
+    else chains.push([m - 2, m + 1]); // 동타 가시는 두 칸 앞 타일 쪽으로 접힌다
   }
   return countOverlaps(path, (i, j) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b));
 }
@@ -238,6 +238,57 @@ export function layoutFixed(turns: number[], twirls: number[], startDir: Dir): n
     heading = a;
   });
   return path;
+}
+
+/*
+ * 동타를 원작 맵처럼 '짧은 가시 타일'로: 원작 맵 8개를 세어 보니 동타(다음 타일까지 40ms 미만)는 대부분
+ * 15°~30° 짧은 회전 타일이고 미드스핀은 몇 %뿐이다 (ofnr 677/9060, Phantigma 215/3377, CAT ROTATION 3/1136).
+ * 길은 0° → 150° → 0°처럼 한 번 가시가 튀어나왔다 이어지고, 다음 타일이 남은 시간을 돈다 — 방향은 미드스핀과 같게 뒤집힌다.
+ * planPath의 extra.spike: 동타 타일(간격 0)을 그 회전 박으로 그리고, 이어지는 보통 타일에서 그만큼 뺀다 (박 시각은 그대로).
+ */
+
+/** 동타 묶음 중 2~4동타(이어진 간격 0이 3개 이하)만 가시로 — 더 긴 묶음은 가시가 부채꼴로 퍼져 뒤 길과 겹쳐 미드스핀으로 둔다 */
+export function spikeSet(zero: ReadonlySet<number>, maxRun = 3): Set<number> {
+  const out = new Set<number>();
+  const ks = [...zero].sort((a, b) => a - b);
+  for (let i = 0; i < ks.length; ) {
+    let j = i;
+    while (j + 1 < ks.length && ks[j + 1] === ks[j] + 1) j++;
+    if (j - i + 1 <= maxRun) for (let q = i; q <= j; q++) out.add(ks[q]);
+    i = j + 1;
+  }
+  return out;
+}
+
+/** 동타 가시 타일의 회전 박: 원작처럼 30°·15°, 이 BPM에서 22ms를 넘으면 더 작게 (최소 5°). */
+export function spikeTurn(bpm: number): (mult: number) => number {
+  return (m) => {
+    for (const s of [1 / 6, 1 / 12, 1 / 18]) if ((s * 60) / (bpm * m) <= 0.022) return s;
+    return 1 / 36;
+  };
+}
+
+/** 원작 맵에서 많이 쓰는 회전 각(박, 180° = 1): 180·90·120·240·150·210·45·60·135·270·30·360 — 박자마다 이런 각이 나오게 속도를 맞춘다 */
+const NICE_TURNS = [1, 0.5, 2 / 3, 4 / 3, 5 / 6, 7 / 6, 0.25, 1 / 3, 0.75, 1.5, 1 / 6, 2];
+/** 많이 쓰는 각이 아니면 비용 (원작 맵 박 단위별 회전 각 분포 — 1/5·1/9·1/10 = 150°, 1/7 = 210°, 1/3·1/6·1/12 = 120°·60° 등) */
+export function oddAngleCost(t: number): number {
+  return NICE_TURNS.some((x) => Math.abs(x - t) < 0.004) ? 0 : 1.2;
+}
+
+/** 셋잇단이 아닌 연음(5·7·9·10)이 있으면 원작처럼 150°·210°가 되는 배율도 후보로 */
+export function tupletMults(gaps: number[]): number[] {
+  const out = new Set<number>();
+  for (const g of gaps) {
+    if (!(g > 0)) continue;
+    for (const d of [5, 7, 9, 10]) {
+      const k = g * d;
+      if (Math.abs(k - Math.round(k)) > 1e-6 || Math.round(k) % d === 0) continue;
+      if ([2, 3, 4].some((q) => Math.abs(g * q - Math.round(g * q)) < 1e-6)) continue;
+      out.add(Math.round(((d === 7 ? 7 / 6 : 5 / 6) * d) * 1000) / 1000);
+      break;
+    }
+  }
+  return [...out];
 }
 
 // ───────────────────────── 원작 맵처럼 꾸미기 ─────────────────────────
@@ -284,7 +335,7 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
   const acc0 = accents ?? hitBeats.map((b) => (Math.abs(b / 16 - Math.round(b / 16)) < 1e-6 ? 1 : Math.abs(b / 4 - Math.round(b / 4)) < 1e-6 ? 0.5 : 0.1));
   const onGrid = (b: number, unit: number) => Math.abs(b / unit - Math.round(b / unit)) < 1e-6;
   const straight = (t: number) => Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
-  const ms = SPEED_MULTS.filter((m) => m <= 2 || bpm * m <= maxBpm + 1e-6);
+  const ms = [...SPEED_MULTS, ...tupletMults(gapsIn)].filter((m) => m <= 2 || bpm * m <= maxBpm + 1e-6);
   const fine = gapsIn.some((g) => g > 0 && g < 0.5 - 1e-9);
 
   const build = (withMid: boolean, withBias: boolean): StyledPlan => {
@@ -323,7 +374,7 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
         hb.splice(m, 0, ...new Array(k).fill(hb[m - 1]));
         acc.splice(m, 0, ...new Array(k).fill(0));
         for (const c of chains) if (c[0] > m) (c[0] += k), (c[1] += k);
-        chains.push([m - 1, m + k]);
+        chains.push([m - 2, m + k]); // 동타 가시는 두 칸 앞 타일 쪽으로 접힌다 (원작 모양)
       }
       gaps.forEach((g, k) => {
         if (g === 0) zero.add(k);
@@ -358,7 +409,8 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
     };
     const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 8, ms) : gaps.map(() => 1);
     const same = (i: number, j: number) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b);
-    const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))) };
+    const spikes = spikeSet(zero);
+    const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))), spike: spikeTurn(bpm), spikes };
     // 앞보기 길이 × 시작 방향 여러 가지 중 가장 덜 겹치는 것
     // 겹침이 가장 적고, 같으면 속도 변경이 적은 것 (속도 아이콘이 많으면 읽기 어렵다)
     let best: { p: PathPlan; path: number[]; score: number } | null = null;
@@ -373,7 +425,8 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
       }
       if (best && best.score < 1000 && !fine) break;
     }
-    return { ...best!.p, holds, midspins: [...zero].sort((x, y) => x - y), path: best!.path, overlaps: Math.floor(best!.score / 1000) };
+    // 미드스핀 이벤트는 가시로 그리지 않은 긴 동타 묶음만
+    return { ...best!.p, holds, midspins: [...zero].filter((k) => !spikes.has(k)).sort((x, y) => x - y), path: best!.path, overlaps: Math.floor(best!.score / 1000) };
   };
   const plain = build(false, false);
   let base = countOverlaps(plain.path);
@@ -410,6 +463,7 @@ export function styledActions(st: StyledPlan, bpm: number): Action[] {
     if (p > 0) actions.push({ floor: k, type: 'Pause', beats: p });
   });
   for (let k = 1; k < st.mults.length; k++) if (st.mults[k] !== st.mults[k - 1]) actions.push({ floor: k, type: 'SetSpeed', bpm: Math.round(bpm * st.mults[k] * 1000) / 1000 });
+  // 2~4동타는 미드스핀 대신 짧은 가시 타일로 그려져 있다 (planPath spikes) — st.midspins는 그보다 긴 묶음만
   for (const m of st.midspins) actions.push({ floor: m, type: 'Midspin' });
   st.holds.forEach((h, k) => {
     if (h) actions.push({ floor: k, type: 'Hold', beats: 0, toNext: true });
@@ -636,7 +690,8 @@ export interface FullOptions {
 }
 
 /** 쪼갤 단위 후보 (단순한 것부터). */
-const DIVS = [1, 2, 4, 3, 8, 6, 16, 12, 24, 9, 32, 18, 36, 48];
+// 사용자 요청: 박자가 애매하게 어긋나도 1/2·1/3·1/4·1/5·1/6·1/7·1/8·1/9·1/10·1/12·1/16·1/32 등 가장 맞는 단위로
+const DIVS = [1, 2, 4, 3, 8, 6, 16, 12, 5, 10, 24, 32, 7, 9, 20, 14, 18, 36, 48];
 
 /** 박 단위의 '복잡도' (단순할수록 작음). */
 function divCost(d: number): number {
@@ -784,7 +839,7 @@ export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SP
   // 보이는 회전 x박: ½~1½박(90°~270°)이 보기 좋고, 2박 가까이면 길이 되돌아와 겹친다 (360° 머리핀)
   // ¼~½박(45°~90°)은 날카로워 비용이 크지만, 속도 상한 때문에 필요할 때는 허용
   const turnCost = (t: number) =>
-    t < 0.25 - 1e-9 ? Infinity : t < 0.5 - 1e-9 ? 3 + (0.5 - t) * 8 : t <= 1.5 + 1e-9 ? Math.abs(Math.log2(t)) * (t < 1 ? 1.4 : 1) : 5;
+    (t < 0.25 - 1e-9 ? Infinity : t < 0.5 - 1e-9 ? 3 + (0.5 - t) * 8 : t <= 1.5 + 1e-9 ? Math.abs(Math.log2(t)) * (t < 1 ? 1.4 : 1) : 5) + oddAngleCost(t);
   const tileCost = (g: number, m: number) => {
     const x = g * m;
     if (x <= 2 + 1e-9) return turnCost(x);
@@ -860,12 +915,15 @@ export function planPath(
     seed?: { xs: number[]; ys: number[]; heading: number };
     /** 회전 방향(Twirl)을 바꾸지 않는다 (녹화에서 트윌을 뺐을 때) */
     noTwirl?: boolean;
+    /** 이 동타 타일(zero 중)은 미드스핀 대신 spike(m)박의 짧은 가시 타일로 — 원작 맵처럼 */
+    spikes?: Set<number>;
+    spike?: (mult: number) => number;
   } = {},
 ): PathPlan {
   const split0 = (x: number) => (x <= 2 + 1e-9 ? { turn: x, pause: 0 } : { turn: x - 2 * Math.ceil((x - 2) / 2 - 1e-9), pause: 2 * Math.ceil((x - 2) / 2 - 1e-9) });
   // 홀드(길게 누르기)가 1.5박을 넘으면 한 박은 제자리 공전으로 — 2박이면 U턴(360°)으로 지나온 길에 겹쳤다
   const split = (x: number, k = -1) => (extra.holds?.has(k) && x > 1.5 + 1e-9 && x <= 3 + 1e-9 ? { turn: x - 1, pause: 1 } : split0(x));
-  const pen = (x: number) => (x > 2 ? 0.8 : x < 0.5 - 1e-9 ? 3 + (0.5 - x) * 8 : Math.abs(Math.log2(x)) * (x < 1 ? 1.4 : 1));
+  const pen = (x: number) => (x > 2 ? 0.8 : x < 0.5 - 1e-9 ? 3 + (0.5 - x) * 8 : Math.abs(Math.log2(x)) * (x < 1 ? 1.4 : 1)) + oddAngleCost(x);
   const opts = (g: number, k: number) => {
     const base = optsFree(g);
     return fixedMults && !base.includes(fixedMults[k]) ? [fixedMults[k], ...base] : base;
@@ -875,6 +933,13 @@ export function planPath(
     if (ms.length) return ms;
     const sharp = mults.filter((m) => g * m >= 0.25 - 1e-9 && g * m <= 2 + 1e-9);
     return sharp.length ? sharp : [g > 2 ? 1 : mults[mults.length - 1]];
+  };
+  /** k번 동타 타일의 가시 회전 박 (뒤 보통 타일이 쓸 시간의 절반을 넘지 않게) */
+  const spikeAt = (k: number, m: number) => {
+    let j = k;
+    while (j < gaps.length && extra.zero?.has(j)) j++;
+    const room = j < gaps.length ? gaps[j] * 0.5 : Infinity;
+    return Math.min(extra.spike!(m), (room / (j - k)) * m);
   };
   const seed = extra.seed;
   const xs: number[] = seed ? seed.xs.slice() : [0];
@@ -912,11 +977,16 @@ export function planPath(
     let h = angle;
     let dd = d;
     let mm = m;
+    let carryR = 0;
     for (let j = 1; j <= lookahead && k + j < gaps.length; j++) {
       const g = gaps[k + j];
       if (g === 0) {
-        // 미드스핀: 제자리에서 되돌아 앞 타일 자리로
-        h = normDeg(h + 180);
+        if (extra.spike && extra.spikes?.has(k + j)) {
+          // 동타 가시: 거의 되돌아가는 짧은 회전
+          const sp = spikeAt(k + j, mm);
+          h = angleOf(h, false, sp, dd);
+          carryR += sp / mm;
+        } else h = normDeg(h + 180); // 미드스핀: 제자리에서 되돌아 앞 타일 자리로
         x += TILE_LEN * Math.cos(degToRad(h));
         y += TILE_LEN * Math.sin(degToRad(h));
         sim.push([x, y]);
@@ -927,7 +997,8 @@ export function planPath(
         const os = opts(g, k + j);
         if (!os.includes(mm)) mm = os.reduce((a, b) => (Math.abs(Math.log2(g * b)) < Math.abs(Math.log2(g * a)) ? b : a));
       }
-      const t = split(g * mm, k + j).turn;
+      const t = Math.max(1e-3, split(g * mm, k + j).turn - carryR * mm);
+      carryR = 0;
       let a = angleOf(h, false, t, dd);
       let nx = x + TILE_LEN * Math.cos(degToRad(a));
       let ny = y + TILE_LEN * Math.sin(degToRad(a));
@@ -953,7 +1024,22 @@ export function planPath(
   let dir = startDir;
   let heading = seed ? seed.heading : 0;
   let curM = 1;
+  let carry = 0; // 동타 가시가 쓴 시간 (원래 박) — 다음 보통 타일에서 뺀다
   gaps.forEach((g, k) => {
+    if (extra.zero?.has(k) && k > 0 && extra.spike && extra.spikes?.has(k)) {
+      // 동타 가시: 속도·방향 그대로, 짧게 돌아 거의 되돌아간다 (원작 맵처럼)
+      const sp = spikeAt(k, curM);
+      heading = angleOf(heading, false, sp, dir);
+      carry += sp / curM;
+      plan.turns.push(sp);
+      plan.pauses.push(0);
+      plan.mults.push(curM);
+      const i = xs.length - 1;
+      xs.push(xs[i] + TILE_LEN * Math.cos(degToRad(heading)));
+      ys.push(ys[i] + TILE_LEN * Math.sin(degToRad(heading)));
+      addPt(xs.length - 1);
+      return;
+    }
     if (extra.zero?.has(k) && k > 0) {
       // 미드스핀: 회전 0, 속도·방향 그대로, 길은 되돌아간다
       heading = normDeg(heading + 180);
@@ -970,7 +1056,9 @@ export function planPath(
     // 첫 타일은 원래 템포
     const ms = k === 0 ? [fixedMults?.[0] ?? 1] : opts(g, k);
     for (const m of ms) {
-      const { turn, pause } = split(g * m, k);
+      const sp0 = split(g * m, k);
+      const pause = sp0.pause;
+      const turn = Math.max(1e-3, sp0.turn - carry * m);
       const straight = Math.abs(turn - 1) < 1e-9 || Math.abs(turn - 2) < 1e-9;
       for (const d of straight || extra.noTwirl ? [dir] : [dir, flipDir(dir)]) {
         const angle = angleOf(heading, k === 0 && !seed, turn, d);
@@ -982,6 +1070,7 @@ export function planPath(
       }
     }
     const b = best!;
+    carry = 0;
     if (b.d !== dir) plan.twirls.push(k);
     dir = b.d;
     curM = b.m;
@@ -1029,8 +1118,11 @@ export function autoChartFull(samples: Float32Array, sampleRate: number, opts: F
   const songEnd = samples.length / sampleRate - 0.3;
 
   // 1) 박 위치로 변환 + 템포 흔들림 보정 (정박·반박 근처의 뚜렷한 소리로 위상을 천천히 따라감)
-  //    허용 박 단위: 정박·반박·16분·셋잇단·6연음, 곡이 느리면 32분·12연음까지 (최소 간격보다 촘촘한 단위는 제외)
-  const allowed = [1, 2, 4, 3, 6, 8, 12].filter((d) => d <= 4 || beat / d >= minGap * 0.95).filter((d) => d <= maxDiv);
+  //    허용 박 단위 (단순한 것부터 — 오차 안에 드는 첫 단위): 정박·반박·16분·셋잇단·32분·6연음·64분·12연음·24·32분할.
+  //    5·7·9·10연음은 (사용자 요청: 1/5·1/7·1/9·1/10 같은 연음도 맞춘다) 같은 간격으로 이어질 때만 아래 연음 줄 찾기에서 맞춘다
+  //    — 한 개만 1/5 자리에 있는 소리는 대개 잡음이라 (정밀도가 떨어졌다). 최소 간격보다 촘촘한 단위는 제외.
+  const fits = (d: number) => (d <= 4 || beat / d >= minGap * 0.95) && d <= maxDiv;
+  const allowed = [1, 2, 4, 3, 6, 8, 12].filter(fits);
   const tolStrict = Math.min(0.015, beat * 0.05) / beat; // 15ms 또는 0.05박
   const tolCoh = Math.min(0.012, beat * 0.04) / beat;
   let drift = 0;
@@ -1064,6 +1156,40 @@ export function autoChartFull(samples: Float32Array, sampleRate: number, opts: F
   // 2) 리듬 일관성: 앞뒤 2박 안의 소리 중 16분 격자(정박·반박·16분)에 딱 맞는 비율.
   //    낮으면 박자가 아닌 구간(잡음·잔향·흔들리는 보컬). 격자가 촘촘할수록 우연히 맞기 쉬워 16분 격자만 본다.
   const coherent = cands.map((c) => Math.abs(Math.round(c.raw * 4) / 4 - c.raw) <= tolCoh);
+  // 연음(셋·5·6·7·9·10·12연음): 16분 격자엔 안 맞아도, 세 개 넘게 같은 간격(1/d박)으로 이어지면 박자 있는 소리로 본다
+  // (한 개만 우연히 맞는 것은 빼려고 줄로만 — 예전엔 연음 줄이 통째로 '박자 없는 구간'으로 버려졌다)
+  const TUP = [3, 5, 6, 7, 9, 10, 12, 16, 24, 32].filter(fits);
+  // 간격이 1/d박에서 벗어난 정도 (박) — 없으면 Infinity
+  const stepErr = (i: number, j: number, d: number) => (i >= 0 && j < cands.length ? Math.abs(cands[j].raw - cands[i].raw - 1 / d) : Infinity);
+  // i가 들어 있는 세 개짜리 줄(앞·가운데·뒤) 중 가장 고른 것의 오차
+  const runErr = (i: number, d: number) =>
+    Math.min(
+      Math.max(stepErr(i - 1, i, d), stepErr(i, i + 1, d)),
+      Math.max(stepErr(i - 2, i - 1, d), stepErr(i - 1, i, d)),
+      Math.max(stepErr(i, i + 1, d), stepErr(i + 1, i + 2, d)),
+    );
+  for (let i = 0; i < cands.length; i++) {
+    // 가장 고르게 맞는 연음 (1/6과 1/7은 0.024박 차이라 첫 번째로 맞는 것이 아니라 가장 잘 맞는 것)
+    let bestD = 0;
+    let bestE = tolCoh;
+    for (const d of TUP) {
+      const e = runErr(i, d);
+      if (e <= bestE) {
+        bestE = e;
+        bestD = d;
+      }
+    }
+    if (!bestD) continue;
+    const c = cands[i];
+    const q = Math.round(c.raw * bestD) / bestD;
+    const e = Math.abs(q - c.raw);
+    // 연음 줄인데 그 격자 자리가 지금 맞춘 자리보다 가까우면 그쪽으로 (먼저 맞춘 가까운 16분·32분 대신 — 1/7과 1/8은 90BPM에서 12ms 차이)
+    if (e <= tolStrict && (!coherent[i] || e < c.err)) {
+      c.q = q;
+      c.err = e;
+      coherent[i] = true;
+    }
+  }
   // 아주 약한 소리 하한 (가장 큰 소리 대비, 민감도 높을수록 낮게)
   const sens = Math.max(0, Math.min(1, opts.sensitivity ?? 0.55));
   const weakFloor = strongRef * (0.06 - 0.05 * sens);
@@ -1241,7 +1367,7 @@ export function planRecording(
   const maxBpm = o.maxBpm ?? 250;
   // 원작 맵 6개(ofnr·Cardboard·Phantigma·QuomodocunquizE·CAT ROTATION·scam)를 세어 보니 일시 공전(Pause)은 100타일당 0~0.5개뿐
   // (Phantigma의 긴 연출 쉼만 예외) → 2박이 넘는 쉼은 그 구간을 느리게(×½·×¼) 해서 한 번의 회전으로. 속도 변경도 구간 단위(24~45타일마다).
-  const ms = [...SPEED_MULTS.filter((m) => m <= 2 || o.bpm * m <= maxBpm + 1e-6), 0.5, 0.25];
+  const ms = [...[...SPEED_MULTS, ...tupletMults(gaps)].filter((m) => m <= 2 || o.bpm * m <= maxBpm + 1e-6), 0.5, 0.25];
   const zero = new Set<number>();
   gaps.forEach((g, k) => {
     if (g === 0 && k > 0) zero.add(k);
@@ -1258,9 +1384,10 @@ export function planRecording(
   const useMults = allow.speed && (fine || long);
   const fixed = useMults ? chooseMults(g2, 14, ms, allow.pause ? 12 : 1000) : gaps.map(() => 1);
   const seed = { xs: o.existing.map((p) => p.x), ys: o.existing.map((p) => p.y), heading: o.heading };
+  const spikes = spikeSet(zero);
   const nEx = o.existing.length;
   const build = (la: number, useFixed: boolean) => {
-    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, useMults ? ms : [1], { seed, zero, noTwirl: !allow.twirl });
+    const p = planPath(gaps, o.dir, la, useFixed ? fixed : undefined, useMults ? ms : [1], { seed, zero, noTwirl: !allow.twirl, spike: spikeTurn(o.bpm), spikes });
     // 각도
     const tw = new Set(p.twirls);
     const angles: number[] = [];
@@ -1281,13 +1408,17 @@ export function planRecording(
     }
     const grid = new Map<string, number[]>();
     let bad = 0;
+    // 동타 가시 묶음 (두 칸 앞 타일 쪽으로 접히는 것이 원작 모양) — 그 안끼리는 겹침으로 안 센다
+    const chainOf = new Map<number, number>();
+    for (const k of zero) for (let i = nEx + k - 2; i <= nEx + k + 1; i++) if (!chainOf.has(i)) chainOf.set(i, chainOf.get(nEx + k - 3) ?? k);
+    const sameChain = (i: number, j: number) => chainOf.has(i) && chainOf.get(i) === chainOf.get(j);
     for (let i = 0; i < xs.length; i++) {
       const cx = Math.floor(xs[i] / TILE_LEN);
       const cy = Math.floor(ys[i] / TILE_LEN);
       if (i >= nEx)
         for (let dx = -1; dx <= 1; dx++)
           for (let dy = -1; dy <= 1; dy++)
-            for (const j of grid.get(`${cx + dx},${cy + dy}`) ?? []) if (i - j >= 3 && Math.hypot(xs[i] - xs[j], ys[i] - ys[j]) < TILE_LEN * 0.6) bad++;
+            for (const j of grid.get(`${cx + dx},${cy + dy}`) ?? []) if (i - j >= 3 && !sameChain(i, j) && Math.hypot(xs[i] - xs[j], ys[i] - ys[j]) < TILE_LEN * 0.6) bad++;
       const key = `${cx},${cy}`;
       const arr = grid.get(key);
       if (arr) arr.push(i);
@@ -1311,7 +1442,8 @@ export function planRecording(
   p.pauses.forEach((x, k) => {
     if (x > 0) actions.push({ floor: k, type: 'Pause', beats: x });
   });
-  for (const k of zero) actions.push({ floor: k, type: 'Midspin' });
+  // 2~4동타는 미드스핀 대신 짧은 가시 타일 (원작 맵처럼), 더 긴 묶음만 미드스핀
+  for (const k of zero) if (!spikes.has(k)) actions.push({ floor: k, type: 'Midspin' });
   const r3 = (x: number) => Math.round(x * 1000) / 1000;
   for (let k = 0; k < p.mults.length; k++) {
     const prev = k === 0 ? 1 : p.mults[k - 1];

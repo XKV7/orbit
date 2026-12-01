@@ -78,7 +78,7 @@ describe('자동 레벨 생성', () => {
       const r = autoChart(song, SR, { difficulty: d })!;
       const c = compileChart(r.level);
       // 동타(미드스핀, 같은 순간)는 빼고
-      const fastest = Math.min(...c.tiles.slice(0, -1).filter((t) => !t.midspin).map((t) => t.duration));
+      const fastest = Math.min(...c.tiles.slice(0, -1).filter((t) => !t.midspin && t.duration >= 0.025).map((t) => t.duration));
       expect(fastest).toBeGreaterThanOrEqual(0.2 - 1e-9);
       const mids = r.level.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor);
       expect(mids.length ? overlapsBesidesMultiHits(r.level.path, mids) : overlaps(r.level.path)).toBeLessThanOrEqual(Math.ceil(c.tiles.length * 0.02));
@@ -99,6 +99,30 @@ describe('자동 레벨 생성', () => {
     const lay = layoutBeats(Array.from({ length: 40 }, () => 0.5));
     expect(lay.twirls.length).toBeGreaterThan(0);
     expect(overlaps(lay.path)).toBe(0);
+  });
+});
+
+describe('원곡 그대로: 5·7연음도 박에 맞춘다 (사용자 요청)', () => {
+  it('1/5·1/7 박 소리를 그 박 단위로 잡는다', () => {
+    const bpm = 90;
+    const first = 1.1;
+    const bar = [0, 1, 1.2, 1.4, 1.6, 1.8, 2, 3, 3 + 1 / 7, 3 + 2 / 7, 3 + 3 / 7, 3 + 4 / 7];
+    const beats: number[] = [];
+    for (let k = 0; k < 16; k++) for (const b of bar) beats.push(k * 4 + b);
+    // 짧은 타격음 (연음 간격 95ms보다 짧게 — 긴 킥이 겹치면 소리 자체가 뭉개진다)
+    const song = new Float32Array(Math.ceil((first + (16 * 4 * 60) / bpm + 2) * SR));
+    for (const b of beats) {
+      const s0 = Math.floor((first + (b * 60) / bpm) * SR);
+      for (let i = 0; i < 0.04 * SR; i++) song[s0 + i] += Math.sin((2 * Math.PI * 900 * i) / SR) * Math.exp((-i / SR) * 90) * 0.8;
+    }
+    const r = autoChart(song, SR, { difficulty: 'full', bpm, offset: first });
+    expect(r).not.toBeNull();
+    const c = compileChart(r!.level);
+    const hits = c.times.slice(1);
+    const tt = beats.map((b) => first + (b * 60) / bpm).filter((t) => t > c.times[0] + 0.05 && t < c.lastTime - 0.05);
+    const near = (t: number) => hits.some((x) => Math.abs(x - t) < 0.004);
+    // 연음 자리까지 거의 다 (4ms 안 — 가까운 16분·셋잇단으로 밀리지 않음)
+    expect(tt.filter(near).length / tt.length).toBeGreaterThan(0.9);
   });
 });
 
@@ -137,8 +161,8 @@ describe('세밀한 난이도 (16분음표·셋잇단)', () => {
     expect(c.tiles.some((t) => Math.abs(t.duration - (0.25 * 60) / bpm) < 1e-6)).toBe(true);
     expect(c.level.actions.some((a) => a.type === 'SetSpeed')).toBe(true);
     expect(c.tiles.some((t) => Math.abs(t.beats - 0.25) < 1e-6)).toBe(false);
-    // 동타(미드스핀, 길이 0)를 빼면 최소 간격 지킴
-    expect(Math.min(...c.tiles.slice(0, -1).filter((t) => !t.midspin).map((t) => t.duration))).toBeGreaterThanOrEqual(0.12 - 1e-6);
+    // 동타(가시 타일, 25ms 미만)를 빼면 최소 간격 지킴
+    expect(Math.min(...c.tiles.slice(0, -1).filter((t) => !t.midspin && t.duration >= 0.025).map((t) => t.duration))).toBeGreaterThanOrEqual(0.12 - 1e-6);
     // 보통은 16분을 버린다
     const n = compileChart(autoChart(song, SR, { difficulty: 'normal', bpm, offset: first })!.level);
     expect(n.tiles.some((t) => Math.abs(t.beats - 0.25) < 1e-6)).toBe(false);

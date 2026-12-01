@@ -10,6 +10,12 @@ function hits(): number[] {
   for (let bar = 1; bar <= 64; bar++) for (const f of bar % 4 === 0 ? [0, 0.5, 1, 2, 3] : bar % 4 === 3 ? [0, 0.5, 1, 1.5, 2, 3] : bar % 4 === 1 ? [0, 1, 2, 2.5, 3] : [0, 1, 2, 3]) out.push(bar * 4 + f);
   return out;
 }
+/** 동타 가시 타일 (원작처럼 미드스핀 대신 15°~30° 짧은 타일, 다음 타일까지 25ms 미만) */
+const spikes = (lv: Parameters<typeof compileChart>[0]) =>
+  compileChart(lv)
+    .tiles.slice(0, -1)
+    .filter((t) => t.duration < 0.025)
+    .map((t) => t.floor);
 const accent = (b: number) => (Math.abs(b / 16 - Math.round(b / 16)) < 1e-6 ? 3 : 1);
 
 describe('자동 맵 꾸미기 (원작 맵처럼)', () => {
@@ -21,24 +27,34 @@ describe('자동 맵 꾸미기 (원작 맵처럼)', () => {
     expect(tws.length / n).toBeGreaterThan(0.1);
     expect(tws.length / n).toBeLessThanOrEqual(0.32);
     const intervals = hits().map((b, i, a) => b - (i ? a[i - 1] : 0));
-    const mids = r.level.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor);
+    const mids = spikes(r.level);
     expect(overlapsBesidesMultiHits(r.level.path, mids)).toBeLessThanOrEqual(countOverlaps(layoutBest(intervals).path));
   });
 
-  it('센 강박에 동타(미드스핀) — 같은 순간 두 번, 나머지 박자는 그대로', () => {
-    const r = levelFromHits(hits(), 140, 1, { style: 3, accent })!;
+  it('센 강박에 동타 — 원작처럼 짧은 가시 타일(미드스핀 아님), 나머지 박자는 그대로', () => {
+    // 어려움(최대 3동타): 2~4동타는 모두 가시
+    const r = levelFromHits(hits(), 140, 1, { style: 2, accent })!;
     const ch = compileChart(r.level);
-    const mids = ch.tiles.filter((t) => t.midspin);
+    // 2~4동타는 미드스핀 없이 — 미드스핀은 5동타 이상(이어진 미드스핀 4개 이상) 묶음에만
+    const runs: number[] = [];
+    let run = 0;
+    for (const t of ch.tiles) {
+      if (t.midspin) run++;
+      else if (run) (runs.push(run), (run = 0));
+    }
+    for (const n of runs) expect(n).toBeGreaterThanOrEqual(4);
+    const mids = spikes(r.level);
     expect(mids.length).toBeGreaterThan(0);
-    // 타일 시각 = 원래 타격 시각 (+ 미드스핀 자리는 같은 시각 두 번)
+    // 가시 타일은 15°~30° 회전 (원작 맵의 동타 모양)
+    for (const f of mids) expect(ch.tiles[f].theta).toBeLessThanOrEqual(30 + 1e-6);
+    // 타일 시각 = 원래 타격 시각 (+ 동타 자리는 20ms 남짓 뒤에 한 번 더)
     const times = ch.tiles.slice(1).map((t) => t.time);
     const want = hits().map((b) => 1 + (b * 60) / 140);
-    // 원래 타격이 모두 그 시각에 있고 (앞쪽 빈 곳은 1박 타일로 채움), 같은 시각 두 번은 미드스핀 자리뿐
     for (const w of want) expect(times.some((t) => Math.abs(t - w) < 1e-6)).toBe(true);
-    const dup = times.filter((t, i) => i > 0 && Math.abs(t - times[i - 1]) < 1e-6).length;
-    expect(dup).toBe(mids.length);
+    const near = times.filter((t, i) => i > 0 && t - times[i - 1] < 0.025 && t - times[i - 1] > 1e-6).length;
+    expect(near).toBe(mids.length);
     // 쉬움·보통은 동타 없음
-    expect(compileChart(levelFromHits(hits(), 140, 1, { style: 1, accent })!.level).tiles.some((t) => t.midspin)).toBe(false);
+    expect(spikes(levelFromHits(hits(), 140, 1, { style: 1, accent })!.level).length).toBe(0);
   });
 
   it('길게 끄는 소리는 빈 곳을 채우지 않고 홀드', () => {
@@ -80,7 +96,7 @@ describe('자동 맵 꾸미기 (원작 맵처럼)', () => {
     const groups: number[] = [];
     let run = 0;
     for (const t of ch.tiles) {
-      if (t.midspin) run++;
+      if (t.duration < 0.025 && t.floor < ch.tiles.length - 1) run++;
       else if (run) {
         groups.push(run + 1);
         run = 0;
@@ -88,7 +104,7 @@ describe('자동 맵 꾸미기 (원작 맵처럼)', () => {
     }
     expect(groups.length).toBeGreaterThan(0);
     expect(Math.max(...groups)).toBeGreaterThan(2);
-    const mids = r.level.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor);
+    const mids = spikes(r.level);
     const intervals = hits().map((b, i, a) => b - (i ? a[i - 1] : 0));
     expect(overlapsBesidesMultiHits(r.level.path, mids)).toBeLessThanOrEqual(countOverlaps(layoutBest(intervals).path));
   });

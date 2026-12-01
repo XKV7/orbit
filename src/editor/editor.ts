@@ -1607,7 +1607,7 @@ export class EditorScreen implements Screen {
       ['speed', '속도 변경', '촘촘하거나 긴 박을 속도 변경으로 펴기 (끄면 뾰족한 각·긴 쉼)'],
       ['twirl', '회전 방향 바꾸기', '겹치지 않게 공전 방향을 바꾸기 (끄면 한 방향으로만 돎 — 겹칠 수 있음)'],
       ['pause', '일시 공전', '2박 넘는 쉼을 제자리 공전으로 (끄면 그 구간 속도를 늦춤)'],
-      ['midspin', '동타 (미드스핀)', '함께 누른 키를 동타로 (끄면 한 번으로)'],
+      ['midspin', '동타', '함께 누른 키를 동타로 — 원작 맵처럼 2~4동타는 짧은 가시 타일(15°~30°), 5동타 이상은 미드스핀 (끄면 한 번으로)'],
     ];
     const box = h('div', { class: 'col', style: 'gap:2px;font-size:12px' });
     for (const [k, name, tip] of items) {
