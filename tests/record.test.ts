@@ -73,3 +73,33 @@ describe('recording multi-hits and rests', () => {
     expect(p.overlaps).toBe(0);
   });
 });
+
+describe('recording: chosen events only', () => {
+  const o = { bpm: 120, dir: 'CW' as const, heading: 0, existing: [{ x: 0, y: 0 }] };
+  // 촘촘한 박(¼) + 동타 + 긴 쉼(4박) + 지그재그 길이 섞인 녹화
+  const gaps = [1, 0.25, 0.25, 0.25, 0.25, 0, 1, 4, 1, 0.5, 0.5, 1, 0, 1, 0.25, 0.25, 0.25, 0.25, 1, 1, 1, 1];
+  const types = (p: ReturnType<typeof planRecording>) => new Set(p.actions.map((a) => a.type));
+  it('uses everything by default', () => {
+    const t = types(planRecording(gaps, o));
+    expect(t.has('SetSpeed')).toBe(true);
+    expect(t.has('Midspin')).toBe(true);
+  });
+  it('leaves out each event that is switched off', () => {
+    const allOn = { speed: true, twirl: true, pause: true, midspin: true };
+    for (const k of ['speed', 'twirl', 'midspin'] as const) {
+      const p = planRecording(gaps, { ...o, allow: { ...allOn, [k]: false } });
+      const name = { speed: 'SetSpeed', twirl: 'Twirl', midspin: 'Midspin' }[k];
+      expect(types(p).has(name as 'SetSpeed')).toBe(false);
+    }
+    // 동타를 빼면 함께 누른 키는 한 타일로
+    expect(planRecording(gaps, { ...o, allow: { ...allOn, midspin: false } }).angles.length).toBe(gaps.length - 2);
+  });
+  it('slows down instead of pausing when pause is off, and pauses only if speed is off too', () => {
+    const allOn = { speed: true, twirl: true, pause: true, midspin: true };
+    const noPause = planRecording(gaps, { ...o, allow: { ...allOn, pause: false } });
+    expect(types(noPause).has('Pause')).toBe(false);
+    const neither = planRecording(gaps, { ...o, allow: { ...allOn, pause: false, speed: false } });
+    expect(types(neither).has('SetSpeed')).toBe(false);
+    expect(types(neither).has('Pause')).toBe(true);
+  });
+});

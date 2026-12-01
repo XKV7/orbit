@@ -21,7 +21,7 @@ import { ACTION_TYPES, cloneLevel, emptyLevel, serializeLevel, validateLevel } f
 import { normDeg, TILE_LEN } from '../core/math';
 import { VisualTimeline } from '../core/timeline';
 import { estimateTempo, tapTempo, type TempoEstimate } from '../core/tempo';
-import { autoChart, planRecording, quantizeRecord, type AutoDifficulty } from '../core/autochart';
+import { ALL_RECORD_EVENTS, autoChart, planRecording, quantizeRecord, type AutoDifficulty, type RecordAllow } from '../core/autochart';
 import { toMono } from '../audio/mono';
 import type { Action, ActionType, LevelData } from '../core/types';
 import { settings } from '../game/settings';
@@ -178,6 +178,14 @@ export class EditorScreen implements Screen {
   private autoUseCurrent = false;
   private autoSens = 0.55;
   private recMode: RecordMode = 'smart';
+  /** 녹화 '정리' 모드에 넣을 이벤트 (localStorage에 기억) */
+  private recAllow: RecordAllow = (() => {
+    try {
+      return { ...ALL_RECORD_EVENTS, ...(JSON.parse(localStorage.getItem('orbit.editor.recAllow') ?? '{}') as Partial<RecordAllow>) };
+    } catch {
+      return { ...ALL_RECORD_EVENTS };
+    }
+  })();
   /** 녹화 재생 속도 (느리게 재생해도 결과는 원래 속도 기준). */
   private recSpeed = 1;
   /** 선택 타일 뒤를 지우고 녹화. */
@@ -835,7 +843,7 @@ export class EditorScreen implements Screen {
       // 정리: 박자 단위로 맞추고, 속도 변경·회전 방향으로 길을 펴고, 이미 있는 타일·지나온 길 위로 지나가지 않게
       // 60ms 안에 함께 누른 키 = 동타 (미드스핀)
       const gaps = quantizeRecord(r.presses.map((p) => ((p - base.time) * base.bpm) / 60), 0.1, (0.06 * base.bpm) / 60);
-      const plan = planRecording(gaps, { bpm: base.bpm, dir: base.dir, heading: base.start - 180, existing: r.existing, quick });
+      const plan = planRecording(gaps, { bpm: base.bpm, dir: base.dir, heading: base.start - 180, existing: r.existing, quick, allow: this.recAllow });
       for (const a of plan.angles) {
         const x = insertTileAfter(lv, s, a);
         lv = x.level;
@@ -1593,6 +1601,42 @@ export class EditorScreen implements Screen {
     }
   }
 
+  /** 녹화 '정리' 모드가 넣을 이벤트 고르기 (체크를 끄면 그 이벤트 없이 길을 만든다) */
+  private recAllowBox(): HTMLElement {
+    const items: [keyof RecordAllow, string, string][] = [
+      ['speed', '속도 변경', '촘촘하거나 긴 박을 속도 변경으로 펴기 (끄면 뾰족한 각·긴 쉼)'],
+      ['twirl', '회전 방향 바꾸기', '겹치지 않게 공전 방향을 바꾸기 (끄면 한 방향으로만 돎 — 겹칠 수 있음)'],
+      ['pause', '일시 공전', '2박 넘는 쉼을 제자리 공전으로 (끄면 그 구간 속도를 늦춤)'],
+      ['midspin', '동타 (미드스핀)', '함께 누른 키를 동타로 (끄면 한 번으로)'],
+    ];
+    const box = h('div', { class: 'col', style: 'gap:2px;font-size:12px' });
+    for (const [k, name, tip] of items) {
+      const cb = h('input', {
+        type: 'checkbox',
+        checked: this.recAllow[k],
+        onchange: () => {
+          this.recAllow = { ...this.recAllow, [k]: cb.checked };
+          try {
+            localStorage.setItem('orbit.editor.recAllow', JSON.stringify(this.recAllow));
+          } catch {
+            /* 저장 못 해도 이번엔 적용 */
+          }
+          // 녹화 중이면 바로 다시 만든다
+          if (this.recording) this.applyRecording(true);
+        },
+      }) as HTMLInputElement;
+      box.append(h('label', { class: 'row', title: tip, style: 'gap:6px' }, cb, name));
+    }
+    box.append(
+      h(
+        'div',
+        { class: 'dim', style: 'font-size:11px' },
+        "'정리' 모드에서만 써요. 속도 변경·일시 공전을 둘 다 끄면 2박 넘는 쉼은 일시 공전으로 남아요.",
+      ),
+    );
+    return box;
+  }
+
   private toolsSection(): HTMLElement {
     const modeSel = h(
       'select',
@@ -1620,6 +1664,8 @@ export class EditorScreen implements Screen {
         { class: 'form' },
         h('label', null, '녹화 방향'),
         modeSel,
+        h('label', null, '넣을 이벤트'),
+        this.recAllowBox(),
         h('label', { for: 'rec-speed' }, '녹화 속도'),
         (() => {
           const sp = h(
