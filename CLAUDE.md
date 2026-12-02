@@ -273,6 +273,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 - 미리보기 서버는 `(nohup npx vite preview --port 4175 --strictPort > <로그> 2>&1 &)`로 띄운다. 컨테이너가 바뀌면 다시 띄워야 한다.
 - 컨테이너에 GPU가 없어 그리기 시간·GPU 메모리는 잴 수 없다 → 실제 기기 측정은 사용자에게 '프레임 표시'·진단 창 캡처를 부탁한다.
 - 시험용 임시 테스트 파일을 `tests/` 안에 두면 tsc가 깨진다 → 저장소 밖에 둔다.
+- **구글 드라이브** (2026-12, 사용자 학교 계정 연결): 폴더 'adofai maps'(id `1As5QTYzg3VNeg_DeSMDJ6cnz5UvbJCOy`)에 원작 맵 zip 38개. `mcp__Google_Drive__search_files`(`parentId = '…'`)로 목록, `download_file_content`로 받으면 tool-results 폴더에 파일로 저장된다(문맥에 안 들어옴) → 저장소 밖 임시 폴더로 옮겨 쓴다. **10MB 넘는 파일은 받을 수 없다**(구글 제한, 다시 해도 같음) — 큰 맵은 사용자에게 채팅으로 받기. 받은 15개(Mad Piano Party·My Piano is Escaping·Maelstorm·R·소실·scam·Avalanche·Avalanche Remake·Timeline·Turkish March·Prominence·Machinegun Psystyle·Sonder·You and Me·vivid)는 2026-12-02 일괄 점검: 변환 경고 0, 자동 플레이 전부 완벽·놓침 0, 페이지 오류·WebGL 꺼짐·그림 누락 0 (scratchpad `scan2/scan.mjs`: 끝까지 자동 플레이 + 10초마다 화면·상태 기록). Prominence 0:44 검은 화면은 맵의 페이드, Sonder 중반 타일 안 보임은 맵 설정(트랙 색 투명도 25%·MoveTrack 불투명도 0).
 
 ## 10. 사용자에 대해
 
