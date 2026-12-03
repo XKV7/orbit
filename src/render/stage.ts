@@ -482,7 +482,9 @@ export class Stage {
     // (예전 33fps 기준 — 40fps 안팎으로 끊기는 장면은 끝까지 낮추지 않아 '렉이 심하다')
     const next = this.quality === 0 && filtersOn ? 1 : Math.max(2, this.quality + 1);
     const limit = next === 1 ? 21 : 25;
-    if (this.frameEma > limit && next <= 3 && (next > 1 || filtersOn)) this.slowMs += frameMs;
+    // 자동은 화면 해상도를 1.5배까지만 낮춘다 (1배 = 3단계는 태블릿에서 타일·그림이 눈에 띄게 뭉개져 '그래픽이 별로' —
+    // 더 낮추려면 설정 '그래픽 품질: 낮음')
+    if (this.frameEma > limit && next <= 2 && (next > 1 || filtersOn)) this.slowMs += frameMs;
     else this.slowMs = Math.max(0, this.slowMs - frameMs);
     // 거의 화면 주기대로(약 55fps 이상) 도는 상태가 이어지면 한 단계 되돌린다 (60Hz 화면은 한 프레임이 16.7ms)
     if (this.quality > 0 && this.frameEma < 18) this.fastMs += frameMs;
