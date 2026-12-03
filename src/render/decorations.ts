@@ -162,6 +162,9 @@ export class DecorationView {
   private readonly needSide = new Map<string, number>();
   /** 더 큰 해상도로 다시 올리는 중인 그림 */
   private readonly upgrading = new Set<string>();
+  /** 해독이 끝나 올릴 차례를 기다리는 큰 그림 — 한 프레임에 여러 장을 올리면(줄이기 + GPU 올리기) 태블릿에서 순간 멈췄다 */
+  private readonly upgradeReady: { name: string; img: HTMLImageElement; goal: number }[] = [];
+  private lastUploadAt = -1e9;
   /** 키울 자리가 없어 미룬 그림 → 그때 시각 */
   private readonly upgradeHold = new Map<string, number>();
   private lastUpgrade = 0;
@@ -560,6 +563,19 @@ export class DecorationView {
    *  뭉개진 덩어리로 오래 보였다)
    */
   private upgrade(now: number): void {
+    // 해독이 끝난 큰 그림은 0.15초에 한 장씩만 올린다 (여러 장이 한 프레임에 몰리면 끊긴다)
+    if (this.upgradeReady.length && now - this.lastUploadAt >= 150) {
+      const { name, img, goal } = this.upgradeReady.shift()!;
+      this.upgrading.delete(name);
+      this.lastUploadAt = now;
+      const old = this.tex.get(name);
+      if (old && old !== 'loading') {
+        const keep = this.base.get(name) === old;
+        const t = this.build(name, img, goal, keep ? 0 : (this.texBytes.get(old) ?? 0), Infinity, true);
+        this.upload(t);
+        this.swap(name, old, t);
+      }
+    }
     if (now - this.lastUpgrade < 120) return;
     this.lastUpgrade = now;
     while (this.upgrading.size < MAX_UPGRADING) {
@@ -615,13 +631,8 @@ export class DecorationView {
       img.src = url;
       decoded(img).then(
         () => {
-          this.upgrading.delete(name);
-          const old = this.tex.get(name);
-          if (this.destroyed || !old || old === 'loading') return;
-          const keep = this.base.get(name) === old;
-          const t = this.build(name, img, goal, keep ? 0 : (this.texBytes.get(old) ?? 0), Infinity, true);
-          this.upload(t);
-          this.swap(name, old, t);
+          if (this.destroyed) return;
+          this.upgradeReady.push({ name, img, goal });
         },
         () => this.upgrading.delete(name),
       );

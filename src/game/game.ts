@@ -1,3 +1,4 @@
+import { Container, RenderTexture, Sprite, Texture, TilingSprite, type Filter } from 'pixi.js';
 import { beatMs, beatPhaseAt, compileChart, orbiterAngle, resumeTime, type Chart } from '../core/chart';
 import { adofaiWindows, advances, JUDGE_COLOR, JUDGE_LABEL, judgeError, meterPos, OverloadTracker, type Judgment } from '../core/judge';
 import { dirSign, TILE_LEN } from '../core/math';
@@ -308,6 +309,7 @@ export class Game {
     stage.screenLayer.addChild(this.screenFx.weather);
     // 뒤 버퍼(화면을 한 번 더 옮겨 그림)는 섞기 모드 장식을 쓰는 레벨에서만
     stage.setBackBuffer((this.chart.level.decorations ?? []).some((d) => d.blend === 'overlay' || d.blend === 'soft-light' || d.blend === 'difference'));
+    this.warmShaders();
     // 카메라가 따라가는 행성 위치 (월드, y 위쪽) — '직전 위치 기준' 카메라가 지금 중심을 계산할 때 쓴다
     this.timeline.playerPos = () => ({ x: this.camPivot.x, y: -this.camPivot.y });
     this.input.onEscape = () => this.togglePause();
@@ -317,6 +319,109 @@ export class Game {
     this.eng.setMusicVolume(settings.musicVolume);
     this.eng.setSfxVolume(settings.sfxVolume);
     this.begin(this.startFloor, false);
+  }
+
+  /**
+   * 화면 효과 셰이더를 시작 전에 모두 컴파일해 둔다.
+   * 셰이더는 처음 쓰는 순간 컴파일되는데, 태블릿·폰에서는 한 번에 수십~수백 ms가 걸려 곡 도중 효과가 켜질 때마다
+   * 화면이 멈칫했다 (QuomodocunquizE: 처음 40초 동안 15번). 연출 시간표를 처음부터 끝까지 훑어 이 레벨이 쓰는 효과
+   * 조합을 모두 찾아, 작은 그림에 한 번씩 그려 컴파일한다. 장식 섞기 모드·가림막·반복 그림도 같이.
+   */
+  private warmShaders(): void {
+    const r = stage.app.renderer;
+    const t0 = performance.now();
+    const rt = RenderTexture.create({ width: 16, height: 16 });
+    const box = new Container();
+    const spr = new Sprite(Texture.WHITE);
+    spr.setSize(16, 16);
+    box.addChild(spr);
+    const seen = new Set<unknown>();
+    let compiled = 0;
+    const draw = (fs: Filter[]) => {
+      let fresh = false;
+      for (const f of fs) {
+        const prog = (f as unknown as { glProgram?: unknown }).glProgram ?? f;
+        if (!seen.has(prog)) {
+          seen.add(prog);
+          fresh = true;
+        }
+      }
+      if (!fresh) return;
+      box.filters = fs;
+      try {
+        r.render({ container: box, target: rt, clear: true });
+        compiled++;
+      } catch {
+        /* 못 그리면 처음 쓸 때 컴파일된다 */
+      }
+      box.filters = [];
+    };
+    try {
+      const lite = settings.reduceEffects || settings.graphics === 'low';
+      const tl = new VisualTimeline(this.chart);
+      const glow = this.chart.level.settings.glow ?? 1;
+      // 훑을 시각: 연출 이벤트마다(시작 직후·중간) + 0.25초 간격
+      const end = (Number.isFinite(this.chart.lastTime) ? this.chart.lastTime : 0) + 2;
+      const times: number[] = [];
+      for (const ev of this.chart.visual) if (Number.isFinite(ev.time)) times.push(ev.time + 0.01, ev.time + 0.3);
+      for (let t = -5; t < end; t += 0.25) times.push(t);
+      times.sort((a, b) => a - b);
+      let last = -Infinity;
+      for (const t of times) {
+        if (t - last < 0.005) continue;
+        last = t;
+        tl.update(t);
+        const scroll: [number, number] = [tl.screenScroll[0] * t, tl.screenScroll[1] * t];
+        draw(this.screenFx.worldFilters(tl.bloom, lite, glow));
+        draw(this.screenFx.filters(tl.filters, tl.bloom, t, lite, { x: 0, y: 0 }, { tile: tl.screenTile, scroll }));
+        if (this.backFx) {
+          const bm = new Map<string, FilterState>();
+          for (const [k, v] of tl.filters) if (k.startsWith('bg:')) bm.set(k.slice(3), v);
+          if (bm.size) draw(this.backFx.filters(bm, { intensity: 0, threshold: 1, color: 0xffffff }, t, lite));
+        }
+        if (performance.now() - t0 > 4000) break; // 아주 긴 레벨: 나머지는 처음 쓸 때
+      }
+      // 모션 블러·흐림 (카메라 속도에 따라 켜짐)
+      if (tl.filters.size || this.chart.visual.some((e) => e.action.type === 'Filter')) {
+        draw(this.screenFx.filters(new Map([['Blur', { intensity: 1 }]]), { intensity: 0, threshold: 1, color: 0xffffff }, 0, lite));
+      }
+      // 장식: 섞기 모드·가림막·반복 그림
+      const decos = this.chart.level.decorations ?? [];
+      const extra: Container[] = [];
+      for (const b of new Set(decos.flatMap((d) => (d.blend ? [d.blend] : [])))) {
+        const s = new Sprite(Texture.WHITE);
+        s.setSize(8, 8);
+        s.blendMode = b;
+        extra.push(s);
+      }
+      if (decos.some((d) => d.mask === 'inside' || d.mask === 'outside')) {
+        const m = new Sprite(Texture.WHITE);
+        m.setSize(8, 8);
+        const s = new Sprite(Texture.WHITE);
+        s.setSize(8, 8);
+        s.setMask({ mask: m, channel: 'alpha' });
+        const c = new Container();
+        c.addChild(m, s);
+        extra.push(c);
+      }
+      if (decos.some((d) => d.tile)) extra.push(new TilingSprite({ texture: Texture.WHITE, width: 8, height: 8 }));
+      for (const c of extra) {
+        box.addChild(c);
+        try {
+          r.render({ container: box, target: rt, clear: true });
+          compiled++;
+        } catch {
+          /* 처음 쓸 때 */
+        }
+        box.removeChild(c);
+        c.destroy({ children: true });
+      }
+    } catch (e) {
+      console.warn('[ORBIT] 셰이더 미리 준비 실패', e);
+    }
+    box.destroy({ children: true });
+    rt.destroy(true);
+    console.info(`[ORBIT] 화면 효과 ${compiled}개 미리 준비 (${Math.round(performance.now() - t0)}ms)`);
   }
 
   /** 불러오는 중에 나가면 시작하지 않는다 */
