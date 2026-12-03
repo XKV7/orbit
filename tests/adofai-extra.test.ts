@@ -233,3 +233,24 @@ describe('원작 이벤트: 홀드·자동 진행·공전 곡선·조건 연출'
     expect(cams[1]).toBeCloseTo(0.5, 5);
   });
 });
+
+describe('가림막 깊이 범위 (원작 useMaskingDepth)', () => {
+  it('범위가 있는 가림막은 [작은 값, 큰 값]으로, 범위 없는 가림막은 그대로', () => {
+    const lv = {
+      angleData: [0, 0, 0],
+      settings: { bpm: 120 },
+      actions: [],
+      decorations: [
+        { eventType: 'AddDecoration', tag: 'm1', decorationImage: 'a.png', maskingType: 'Mask', useMaskingDepth: true, maskingFrontDepth: 80, maskingBackDepth: 0 },
+        { eventType: 'AddDecoration', tag: 'm2', decorationImage: 'a.png', maskingType: 'Mask', useMaskingDepth: false, maskingFrontDepth: -1, maskingBackDepth: -1 },
+        { eventType: 'AddDecoration', tag: 'logo', decorationImage: 'b.png', maskingType: 'VisibleInsideMask', depth: -72 },
+      ],
+    };
+    const r = convertAdofai(JSON.stringify(lv));
+    const ds = (r.level.decorations ?? []) as { tags?: string[]; tag?: string; mask?: string; maskRange?: [number, number] }[];
+    const by = (t: string) => ds.find((d) => (d.tags ?? [d.tag]).includes(t))!;
+    expect(by('m1').maskRange).toEqual([0, 80]);
+    expect(by('m2').maskRange).toBeUndefined();
+    expect(by('logo').mask).toBe('inside');
+  });
+});

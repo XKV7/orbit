@@ -52,6 +52,16 @@ interface Obj {
   ps?: PSys;
   /** 지금 걸린 가리기 (inside/outside) */
   masked: 'inside' | 'outside' | null;
+  /** 지금 걸린 가림막 묶음 (가림막 장식 번호 목록) */
+  maskKey?: string;
+}
+
+/** 가림막 묶음: 그 묶음의 가림막만 그린 화면 크기 그림과, 그걸 까는 스프라이트 */
+interface MaskSet {
+  members: Set<number>;
+  sprite: Sprite;
+  rt: RenderTexture | null;
+  used: boolean;
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -190,9 +200,11 @@ export class DecorationView {
   private destroyed = false;
   /** 가림막 장식들 (화면에 그리지 않고, 매 프레임 가림막 그림으로만 그린다) */
   private readonly maskLayer = new Container();
-  private maskRT: RenderTexture | null = null;
-  /** 가림막 그림을 화면 전체에 까는 스프라이트 (가려질 장식들의 mask) */
-  private readonly maskSprite = new Sprite(Texture.EMPTY);
+  /**
+   * 가림막 묶음 (키 = 가림막 장식 번호 목록). 원작 가림막은 깊이 범위(maskRange)로 걸리는 장식이 정해져 있어,
+   * 장식마다 자기 깊이를 덮는 가림막만 모은 그림을 mask로 쓴다 (범위 없는 가림막뿐인 맵은 묶음이 하나 — 예전과 같다).
+   */
+  private readonly maskSets = new Map<string, MaskSet>();
   /** 이번 프레임에 가림막·가려질 장식이 보이는지 */
   private maskUsed = false;
   /** 픽셀 그대로 그릴 그림 이름 (원작 imageSmoothing 끔) */
@@ -745,6 +757,10 @@ export class DecorationView {
     const need = new Map<string, number>();
     const hidden = (window as unknown as { __orbitHide?: Set<string> }).__orbitHide;
     this.maskUsed = false;
+    for (const ms of this.maskSets.values()) ms.used = false;
+    // 지금 가림막인 장식들 (번호·깊이 범위)
+    const masks: { i: number; range?: [number, number] }[] = [];
+    for (let i = 0; i < decos.length; i++) if (decos[i].mask === 'mask') masks.push({ i, range: decos[i].def.maskRange });
     let waiting = 0;
     const rc = degToRad(camRot);
     const cos = Math.cos(-rc);
@@ -774,12 +790,22 @@ export class DecorationView {
       // 자동 시험용: 이름으로 장식 숨기기 (원작과 비교할 때 어느 장식이 덮는지 찾기)
       if (hidden && ((d.image && hidden.has(d.image)) || d.tags.some((t) => hidden.has(t)))) node.visible = false;
       const want = d.mask === 'inside' || d.mask === 'outside' ? d.mask : null;
-      if (want !== o.masked) {
+      // 이 장식의 깊이를 덮는 가림막만 (범위 없는 가림막은 모두에게)
+      let key = '';
+      if (want) {
+        for (const m of masks) if (!m.range || (d.depth >= m.range[0] && d.depth <= m.range[1])) key += (key ? ',' : '') + m.i;
+        // 걸리는 가림막이 하나도 없으면: 안쪽만 보이는 장식은 안 보이고, 바깥만 보이는 장식은 다 보인다
+        if (!key && want === 'inside') node.visible = false;
+      }
+      const set = want && key ? this.maskSet(key) : null;
+      if (want !== o.masked || key !== (o.maskKey ?? '')) {
         o.masked = want;
+        o.maskKey = key;
         // 원작 가림막은 모양(알파)만 본다 — 빨강 채널을 쓰면 검게 칠한 가림막이 없는 것처럼 돼 화면이 까매진다
-        if (want) node.setMask({ mask: this.maskSprite, inverse: want === 'outside', channel: 'alpha' });
+        if (set) node.setMask({ mask: set.sprite, inverse: want === 'outside', channel: 'alpha' });
         else node.mask = null;
       }
+      if (set && node.visible) set.used = true;
       if (!node.visible) continue;
       if (isMask || want) this.maskUsed = true;
       // 이미지 교체·지연 로드
@@ -1025,8 +1051,17 @@ export class DecorationView {
     else q.s.destroy();
   }
 
+  private maskSet(key: string): MaskSet {
+    let ms = this.maskSets.get(key);
+    if (!ms) {
+      ms = { members: new Set(key.split(',').map(Number)), sprite: new Sprite(Texture.EMPTY), rt: null, used: false };
+      this.maskSets.set(key, ms);
+    }
+    return ms;
+  }
+
   /**
-   * 가림막 장식들을 화면 크기 그림으로 그려 둔다 (가려질 장식의 mask). 카메라 변환이 정해진 뒤, 화면 그리기 전에.
+   * 가림막 장식들을 묶음마다 화면 크기 그림으로 그려 둔다 (가려질 장식의 mask). 카메라 변환이 정해진 뒤, 화면 그리기 전에.
    * worldTransform: 월드 → 화면 변환.
    */
   renderMask(renderer: Renderer, worldTransform: Matrix, width: number, height: number): void {
@@ -1034,20 +1069,32 @@ export class DecorationView {
     const res = renderer.resolution;
     const w = Math.max(1, Math.ceil(width));
     const h = Math.max(1, Math.ceil(height));
-    if (!this.maskRT || this.maskRT.width !== w || this.maskRT.height !== h || this.maskRT.source.resolution !== res) {
-      this.maskRT?.destroy(true);
-      this.maskRT = RenderTexture.create({ width: w, height: h, resolution: res });
-      this.maskSprite.texture = this.maskRT;
+    for (const ms of this.maskSets.values()) {
+      if (!ms.used) continue;
+      if (!ms.rt || ms.rt.width !== w || ms.rt.height !== h || ms.rt.source.resolution !== res) {
+        ms.rt?.destroy(true);
+        ms.rt = RenderTexture.create({ width: w, height: h, resolution: res });
+        ms.sprite.texture = ms.rt;
+      }
+      // 이 묶음의 가림막만 그린다
+      for (let i = 0; i < this.objs.length; i++) {
+        const n = this.objs[i].node;
+        if (n.parent === this.maskLayer) n.renderable = ms.members.has(i);
+      }
+      renderer.render({ container: this.maskLayer, target: ms.rt, clear: true, clearColor: [0, 0, 0, 0], transform: worldTransform });
     }
-    renderer.render({ container: this.maskLayer, target: this.maskRT, clear: true, clearColor: [0, 0, 0, 0], transform: worldTransform });
+    for (const n of this.maskLayer.children) n.renderable = true;
   }
 
   destroy(): void {
     this.destroyed = true;
     for (const list of this.cells.values()) for (const t of list) t.destroy();
     this.maskLayer.destroy({ children: true });
-    this.maskSprite.destroy();
-    this.maskRT?.destroy(true);
+    for (const ms of this.maskSets.values()) {
+      ms.sprite.destroy();
+      ms.rt?.destroy(true);
+    }
+    this.maskSets.clear();
     this.behind.destroy({ children: true });
     this.front.destroy({ children: true });
     for (const t of this.tex.values()) if (t && t !== 'loading') t.destroy(true);

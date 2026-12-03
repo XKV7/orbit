@@ -434,6 +434,13 @@ function decoFrom(e: Record<string, unknown>, floor: number, isText: boolean): D
   if (blend) d.blend = blend;
   const mask = maskFrom(e.maskingType);
   if (mask && mask !== 'none') d.mask = mask;
+  // 가림막의 깊이 범위: 원작은 이 범위 안의 가려질 장식에만 건다 (QuomodocunquizE — 끝 로고(깊이 −72)는 높이 0인 sqs2 가림막에만
+  // 걸려 끝까지 안 보이는데, 가림막을 하나로 합치면 화면 절반을 덮는 bgmask(배경용) 안에서 처음부터 보였다)
+  if (mask === 'mask' && e.useMaskingDepth === true) {
+    const f = num(e.maskingFrontDepth, -1);
+    const b = num(e.maskingBackDepth, -1);
+    d.maskRange = [Math.min(f, b), Math.max(f, b)];
+  }
   if (e.imageSmoothing === false) d.smooth = false;
   if (e.lockRotation === true) d.lockRotation = true;
   if (e.lockScale === true) d.lockScale = true;
