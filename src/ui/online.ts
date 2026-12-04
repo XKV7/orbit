@@ -298,8 +298,7 @@ async function uploadPkg(pkg: LevelPackage, permanent = false): Promise<string |
 // ───────────────────────── 영구 목록 ─────────────────────────
 
 /**
- * 영구 목록은 계정 이름(닉네임)이 '-MAFD'로 끝나는 계정만 바꿀 수 있다 (서버 firestore.rules isMafd가 확인 —
- * 예전 비밀번호는 화면에서만 확인해 우회할 수 있었다). 로그인 → 이름 확인.
+ * 영구 추가·빼기 비밀번호 (SHA-256('orbit:' + 비밀번호)). 화면 잠금 정도 — 서버 규칙은 '-MAFD' 계정인지 따로 확인한다.
  */
 async function ensureManager(why: string): Promise<boolean> {
   if (!(await ensureSignedIn(why))) return false;
@@ -313,7 +312,22 @@ async function ensureManager(why: string): Promise<boolean> {
 }
 
 /**
- * 모든 사람의 레벨 선택 화면에 영구로 추가: 로그인·'-MAFD' 계정 확인 → (온라인에 없으면) 올리기 → 고정.
+ * 영구 목록은 계정 이름(닉네임)이 '-MAFD'로 끝나는 계정만 바꿀 수 있다 (서버 firestore.rules isMafd가 확인 —
+ * 비밀번호는 화면에서만 확인해 우회할 수 있어 둘 다 확인한다). 로그인 → 이름 확인.
+ */
+async function ensureManager(why: string): Promise<boolean> {
+  if (!(await ensureSignedIn(why))) return false;
+  const name = currentProfile()?.name;
+  if (canManagePermanent(name)) return true;
+  await alertBox('영구 목록 권한이 없어요', [
+    `계정 이름이 '${PERMANENT_SUFFIX}'로 끝나는 계정만 영구 목록을 바꿀 수 있어요.`,
+    `지금 이름: ${name ?? '(없음)'} — 온라인 화면에서 이름을 '…${PERMANENT_SUFFIX}'로 바꾼 뒤 다시 해 주세요.`,
+  ]);
+  return false;
+}
+
+/**
+ * 모든 사람의 레벨 선택 화면에 영구로 추가: 비밀번호 → 로그인·'-MAFD' 계정 확인 → (온라인에 없으면) 올리기 → 고정.
  * 이미 온라인에서 받은 내 레벨이면 다시 올리지 않고 고정만. 성공하면 고정된 패키지를 돌려준다.
  */
 export async function addPermanently(pkg: LevelPackage): Promise<LevelPackage | null> {
@@ -321,6 +335,7 @@ export async function addPermanently(pkg: LevelPackage): Promise<LevelPackage | 
     toast('이미 영구 목록에 있어요.', 2500);
     return null;
   }
+  if (!(await askPassword('목록에 영구 추가'))) return null;
   if (!(await ensureManager('영구 목록에 추가하려면 로그인해야 합니다.'))) return null;
   let docId: string | null = null;
   if (pkg.id.startsWith('cloud-')) {
@@ -353,6 +368,7 @@ export async function addPermanently(pkg: LevelPackage): Promise<LevelPackage | 
 export async function removePermanently(pkg: LevelPackage): Promise<boolean> {
   if (!pkg.featured) return false;
   if (!(await confirmBox('영구 목록에서 빼기', `'${pkg.level.meta.title}'을(를) 모든 사람의 레벨 목록에서 뺄까요? (온라인 레벨에는 남아요)`, '빼기'))) return false;
+  if (!(await askPassword('영구 목록에서 빼기'))) return false;
   if (!(await ensureManager('영구 목록을 바꾸려면 로그인해야 합니다.'))) return false;
   try {
     await unfeatureLevel(pkg.featured);

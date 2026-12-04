@@ -1382,7 +1382,7 @@ export class EditorScreen implements Screen {
           h('button', { class: 'btn small cool', title: '만든 맵의 타일 치는 순간에 맞춰 곡을 만들어 음원으로 넣어요 (장르 선택)', onclick: () => void this.songFromChart() }, '채보로 노래 만들기'),
           h('button', { class: 'btn small', onclick: () => this.addToLibrary() }, '목록에 추가'),
           onlineAvailable()
-            ? h('button', { class: 'btn small', title: "이름이 '-MAFD'로 끝나는 계정만 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요", onclick: () => void this.addPermanent() }, '영구 추가')
+            ? h('button', { class: 'btn small', title: "비밀번호 + 이름이 '-MAFD'로 끝나는 계정만 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요", onclick: () => void this.addPermanent() }, '영구 추가')
             : null,
           h('span', { class: 'grow' }),
           this.recBadge,
