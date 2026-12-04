@@ -366,7 +366,26 @@ export async function deleteLevel(docId: string): Promise<void> {
 /** 순위를 매길 수 있는 레벨 키 (내장·포함·온라인 레벨). 세션마다 새로 만든 레벨은 null. */
 export function rankKey(pkg: LevelPackage): string | null {
   if (pkg.id.startsWith('cloud-') || pkg.id.startsWith('bundled-') || pkg.builtin) return pkg.id.replace(/[/\s]/g, '_').slice(0, 200);
+  // 기기에서 불러온 원작 맵: 누가 어디서 불러와도 같은 맵이면 같은 순위표 (제목·BPM·길 모양·박자 이벤트로 만든 지문)
+  if (pkg.imported === 'adofai') return adofaiRankKey(pkg.level);
   return null;
+}
+
+/** 원작 맵 순위 열쇠: 'adofai-' + 지문. 그림·연출만 다른 판(백업 등)은 같은 순위표, 길·박자가 다르면 다른 순위표. */
+export function adofaiRankKey(level: LevelPackage['level']): string {
+  const timing = level.actions
+    .filter((a) => ['SetSpeed', 'Twirl', 'Midspin', 'Pause', 'Hold', 'MultiPlanet', 'PlanetEase', 'AutoPlay'].includes(a.type))
+    .map((a) => JSON.stringify(a));
+  const src = JSON.stringify([level.meta.title, level.meta.artist, level.settings.bpm, level.path.map((v) => Math.round(v * 1000) / 1000), timing]);
+  // FNV-1a 두 갈래 (64비트 상당) — 맵 내용을 서버에 보내지 않고 지문만
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193 ^ src.length;
+  for (let i = 0; i < src.length; i++) {
+    const c = src.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x5bd1e995) ^ (h2 >>> 15);
+  }
+  return `adofai-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
 export async function submitScore(key: string, acc: number): Promise<boolean> {
