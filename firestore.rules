@@ -47,15 +47,24 @@ service cloud.firestore {
       }
     }
 
-    // 모든 사람의 레벨 목록에 영구로 고정한 레벨 (문서 ID = levels의 ID). 자기가 올린 레벨만 고정·해제
+    // 영구 목록 관리 계정: 닉네임(users/{uid}.nickname)이 '-MAFD'로 끝나는 계정 (닉네임을 바꿔도 형식이 맞으면 됨)
+    function isMafd() {
+      let path = /databases/$(database)/documents/users/$(request.auth.uid);
+      return signedIn() && exists(path)
+        && get(path).data.get('nickname', '') is string
+        && get(path).data.get('nickname', '').matches('.*-MAFD');
+    }
+
+    // 모든 사람의 레벨 목록에 영구로 고정한 레벨 (문서 ID = levels의 ID).
+    // 고정: '-MAFD' 계정이 자기가 올린 레벨만. 빼기: 고정한 계정 또는 '-MAFD' 계정
     match /featured/{levelId} {
       allow read: if true;
-      allow create: if signedIn()
+      allow create: if isMafd()
         && levelOwner(levelId) == request.auth.uid
         && request.resource.data.keys().hasOnly(['by', 'at'])
         && request.resource.data.by == request.auth.uid
         && request.resource.data.at == request.time;
-      allow delete: if signedIn() && resource.data.by == request.auth.uid;
+      allow delete: if signedIn() && (resource.data.by == request.auth.uid || isMafd());
     }
 
     match /scores/{scoreId} {

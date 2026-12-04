@@ -5,6 +5,8 @@ import {
   deleteLevel,
   downloadLevel,
   featureLevel,
+  canManagePermanent,
+  PERMANENT_SUFFIX,
   listFeatured,
   listLevels,
   unfeatureLevel,
@@ -296,27 +298,22 @@ async function uploadPkg(pkg: LevelPackage, permanent = false): Promise<string |
 // ───────────────────────── 영구 목록 ─────────────────────────
 
 /**
- * 영구 추가·빼기 비밀번호 (SHA-256('orbit:' + 비밀번호)). 화면 잠금 정도 — 코드를 뜯어보면 풀 수 있다 (사용자가 이 정도면 된다고 정함).
- * 서버(firestore.rules)는 로그인과 '자기가 올린 레벨인지'만 확인한다.
+ * 영구 목록은 계정 이름(닉네임)이 '-MAFD'로 끝나는 계정만 바꿀 수 있다 (서버 firestore.rules isMafd가 확인 —
+ * 예전 비밀번호는 화면에서만 확인해 우회할 수 있었다). 로그인 → 이름 확인.
  */
-const PERMANENT_KEY = '322ff5f636d7df896cd0b7ff6dd59a90763f8cf8c3d1b6ab825d4f166727a889';
-
-async function sha256(s: string): Promise<string> {
-  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** 비밀번호를 묻고 맞으면 true. */
-async function askPassword(title: string): Promise<boolean> {
-  const v = await inputBox(title, '비밀번호를 입력하세요.', '');
-  if (v === null) return false;
-  if ((await sha256('orbit:' + v.trim())) === PERMANENT_KEY) return true;
-  await alertBox('비밀번호가 틀렸습니다', ['영구 목록은 비밀번호를 아는 사람만 바꿀 수 있어요.']);
+async function ensureManager(why: string): Promise<boolean> {
+  if (!(await ensureSignedIn(why))) return false;
+  const name = currentProfile()?.name;
+  if (canManagePermanent(name)) return true;
+  await alertBox('영구 목록 권한이 없어요', [
+    `계정 이름이 '${PERMANENT_SUFFIX}'로 끝나는 계정만 영구 목록을 바꿀 수 있어요.`,
+    `지금 이름: ${name ?? '(없음)'} — 온라인 화면에서 이름을 '…${PERMANENT_SUFFIX}'로 바꾼 뒤 다시 해 주세요.`,
+  ]);
   return false;
 }
 
 /**
- * 모든 사람의 레벨 선택 화면에 영구로 추가: 비밀번호 → 로그인 → (온라인에 없으면) 올리기 → 고정.
+ * 모든 사람의 레벨 선택 화면에 영구로 추가: 로그인·'-MAFD' 계정 확인 → (온라인에 없으면) 올리기 → 고정.
  * 이미 온라인에서 받은 내 레벨이면 다시 올리지 않고 고정만. 성공하면 고정된 패키지를 돌려준다.
  */
 export async function addPermanently(pkg: LevelPackage): Promise<LevelPackage | null> {
@@ -324,8 +321,7 @@ export async function addPermanently(pkg: LevelPackage): Promise<LevelPackage | 
     toast('이미 영구 목록에 있어요.', 2500);
     return null;
   }
-  if (!(await askPassword('목록에 영구 추가'))) return null;
-  if (!(await ensureSignedIn('영구 목록에 추가하려면 로그인해야 합니다.'))) return null;
+  if (!(await ensureManager('영구 목록에 추가하려면 로그인해야 합니다.'))) return null;
   let docId: string | null = null;
   if (pkg.id.startsWith('cloud-')) {
     // 온라인에서 받은 레벨: 내가 올린 것이면 그대로 고정
@@ -357,14 +353,13 @@ export async function addPermanently(pkg: LevelPackage): Promise<LevelPackage | 
 export async function removePermanently(pkg: LevelPackage): Promise<boolean> {
   if (!pkg.featured) return false;
   if (!(await confirmBox('영구 목록에서 빼기', `'${pkg.level.meta.title}'을(를) 모든 사람의 레벨 목록에서 뺄까요? (온라인 레벨에는 남아요)`, '빼기'))) return false;
-  if (!(await askPassword('영구 목록에서 빼기'))) return false;
-  if (!(await ensureSignedIn('영구 목록을 바꾸려면 로그인해야 합니다.'))) return false;
+  if (!(await ensureManager('영구 목록을 바꾸려면 로그인해야 합니다.'))) return false;
   try {
     await unfeatureLevel(pkg.featured);
     toast('영구 목록에서 뺐어요.', 3000);
     return true;
   } catch (e) {
-    await alertBox('뺄 수 없습니다', [errText(e), '영구 목록은 그 레벨을 추가한 계정으로만 뺄 수 있어요.']);
+    await alertBox('뺄 수 없습니다', [errText(e), `영구 목록은 그 레벨을 추가한 계정이나 이름이 '${PERMANENT_SUFFIX}'로 끝나는 계정만 뺄 수 있어요.`]);
     return false;
   }
 }

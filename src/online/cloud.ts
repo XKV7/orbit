@@ -328,13 +328,28 @@ export async function listFeatured(): Promise<LevelPackage[]> {
   return out.filter((p): p is LevelPackage => !!p);
 }
 
+/** 영구 목록을 바꿀 수 있는 계정 이름 형식: '-MAFD'로 끝남 (firestore.rules isMafd와 같음) */
+export const PERMANENT_SUFFIX = '-MAFD';
+export function canManagePermanent(name: string | undefined | null): boolean {
+  return !!name && name.endsWith(PERMANENT_SUFFIX);
+}
+
+/** 서버 규칙이 읽는 닉네임(users/{uid}.nickname)을 지금 이름으로 저장해 둔다 (처음 로그인해 아직 저장 안 된 경우). */
+async function storeNickname(): Promise<void> {
+  if (!me) return;
+  const { db, fs } = await sdk();
+  await fs.setDoc(fs.doc(db, 'users', me.uid), { nickname: me.name }, { merge: true });
+}
+
 export async function featureLevel(docId: string): Promise<void> {
   if (!me) throw new Error('로그인이 필요합니다.');
+  await storeNickname();
   const { db, fs } = await sdk();
   await fs.setDoc(fs.doc(db, 'featured', docId), { by: me.uid, at: fs.serverTimestamp() });
 }
 
 export async function unfeatureLevel(docId: string): Promise<void> {
+  await storeNickname();
   const { db, fs } = await sdk();
   await fs.deleteDoc(fs.doc(db, 'featured', docId));
 }
