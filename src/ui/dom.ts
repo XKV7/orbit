@@ -1,3 +1,4 @@
+import { pguColor, pguLabel } from '../core/pgu';
 type Child = Node | string | null | undefined | false;
 type Attrs = Record<string, unknown> & { class?: string; style?: string };
 
@@ -140,6 +141,12 @@ export const SENSITIVITY_CHOICES = [
   { value: '0.55' as const, label: '보통', hint: '대부분의 소리' },
   { value: '0.85' as const, label: '높음', hint: '작은 소리까지 (하이햇·잔 멜로디)' },
 ];
+
+/** PGU 난이도 표시 (P1~U20, 단계 색). 없으면 '난이도 미정'. */
+export function pguBadge(n: number | undefined | null): HTMLElement {
+  const l = pguLabel(n);
+  return h('span', { class: 'pgu', style: `color:${pguColor(n)};border-color:${pguColor(n)}` }, l ?? '난이도 미정');
+}
 
 export function stars(n: number): string {
   const k = Math.max(0, Math.min(10, Math.round(n)));

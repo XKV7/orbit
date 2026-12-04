@@ -1,3 +1,4 @@
+import { PGU_MAX, pguLabel } from '../core/pgu';
 import { audio } from '../audio/engine';
 import { Sfx } from '../audio/sfx';
 import { compileChart, type Chart } from '../core/chart';
@@ -1875,10 +1876,20 @@ export class EditorScreen implements Screen {
 
   private levelSection(): HTMLElement {
     const lv = this.level;
-    const setMeta = (k: keyof LevelData['meta'], v: string | number) => {
+    const setMeta = (k: keyof LevelData['meta'], v: string | number | undefined) => {
       const n = cloneLevel(this.level);
       (n.meta as unknown as Record<string, unknown>)[k] = v;
       this.commit(n);
+    };
+    const pguSelect = (cur: number | undefined, on: (v: number) => void) => {
+      const sel = h(
+        'select',
+        { onchange: () => on(Number(sel.value)) },
+        h('option', { value: '0' }, '미정'),
+        ...Array.from({ length: PGU_MAX }, (_, i) => h('option', { value: String(i + 1) }, pguLabel(i + 1)!)),
+      ) as HTMLSelectElement;
+      sel.value = String(cur ?? 0);
+      return sel;
     };
     const setSet = (k: keyof LevelData['settings'], v: string | number) => {
       const n = cloneLevel(this.level);
@@ -1926,8 +1937,8 @@ export class EditorScreen implements Screen {
         txt(lv.meta.artist, (v) => setMeta('artist', v)),
         h('label', null, '제작자'),
         txt(lv.meta.author, (v) => setMeta('author', v)),
-        h('label', null, '난이도'),
-        num(lv.meta.difficulty, 1, (v) => setMeta('difficulty', Math.max(1, Math.min(10, Math.round(v))))),
+        h('label', null, '난이도 (PGU)'),
+        pguSelect(lv.meta.pgu, (v) => setMeta('pgu', v || undefined)),
         h('label', null, '미리듣기(초)'),
         num(lv.meta.previewStart, 0.5, (v) => setMeta('previewStart', Math.max(0, v))),
         h('label', null, '음원'),

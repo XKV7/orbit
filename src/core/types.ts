@@ -16,7 +16,10 @@ export interface LevelMeta {
   title: string;
   artist: string;
   author: string;
+  /** 예전 별점 난이도 (1~10) — 화면에는 안 쓰고 호환용으로만 남김 */
   difficulty: number;
+  /** PGU 난이도 1~60 (P1~P20·G1~G20·U1~U20, `core/pgu.ts`). 없거나 0 = 미정 */
+  pgu?: number;
   previewStart: number;
   /** 어디서 온 레벨인지 (원작에서 변환했으면 'adofai' — 화면 맞춤 등에 쓴다) */
   origin?: 'adofai';

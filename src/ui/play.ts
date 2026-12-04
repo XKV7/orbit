@@ -27,6 +27,8 @@ export interface PlayOptions {
   autoplay?: boolean;
   /** 무적 모드 (실패 없이 끝까지) */
   noFail?: boolean;
+  /** 기록 모드 (체크포인트 안 씀 — 실패하면 처음부터) */
+  recordMode?: boolean;
   startFloor?: number;
   /** 나가기/목록 버튼이 돌아갈 화면. */
   back: () => Screen;
@@ -100,11 +102,11 @@ export class PlayScreen implements Screen, GameHud {
         ),
         this.count,
         this.failEl,
-        this.opts.autoplay || this.opts.noFail || settings.playbackSpeed !== 1
+        this.opts.autoplay || this.opts.noFail || this.opts.recordMode || settings.playbackSpeed !== 1
           ? h(
               'div',
               { class: 'auto-badge' },
-              [this.opts.autoplay ? '자동 플레이' : '', this.opts.noFail ? '무적 모드' : '', settings.playbackSpeed !== 1 ? `속도 ×${settings.playbackSpeed}` : ''].filter(Boolean).join(' · '),
+              [this.opts.autoplay ? '자동 플레이' : '', this.opts.noFail ? '무적 모드' : '', this.opts.recordMode ? '기록 모드 (체크포인트 없음)' : '', settings.playbackSpeed !== 1 ? `속도 ×${settings.playbackSpeed}` : ''].filter(Boolean).join(' · '),
             )
           : null,
         this.opts.editorTest ? h('div', { class: 'auto-badge', style: 'left:auto;right:16px' }, '플레이테스트 · Esc로 에디터 복귀') : null,
@@ -115,6 +117,7 @@ export class PlayScreen implements Screen, GameHud {
       hud: this,
       autoplay: this.opts.autoplay,
       noFail: this.opts.noFail,
+      recordMode: this.opts.recordMode,
       startFloor: this.opts.startFloor,
       onClear: (r) => this.onClear(r),
       onQuit: () => void show(this.opts.back()),

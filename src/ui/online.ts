@@ -23,7 +23,7 @@ import {
   type CloudLevel,
 } from '../online/cloud';
 import { onlineAvailable } from '../online/config';
-import { alertBox, confirmBox, h, stars, toast } from './dom';
+import { alertBox, confirmBox, h, pguBadge, toast } from './dom';
 
 export { onlineAvailable };
 
@@ -215,7 +215,7 @@ export async function openOnlineLevels(onPick: (pkg: LevelPackage) => void): Pro
             { class: 'grow' },
             h('b', null, it.title),
             h('div', { class: 'dim' }, `${it.artist || '알 수 없음'} · 올린 사람 ${it.author || '?'}`),
-            h('div', { class: 'dim' }, `${it.bpm} BPM · ${it.tiles} 타일 · ${it.hasSong ? `음원 ${mb(it.bytes)}` : '음원 없음'} · `, h('span', { class: 'stars-inline' }, stars(it.difficulty))),
+            h('div', { class: 'dim' }, `${it.bpm} BPM · ${it.tiles} 타일 · ${it.hasSong ? `음원 ${mb(it.bytes)}` : '음원 없음'} · `, pguBadge(it.pgu)),
           ),
           del,
           get,

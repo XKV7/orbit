@@ -4,7 +4,7 @@ import { library } from '../levels/library';
 import { loadPackageAudio, PACKAGE_ACCEPT, packageFromFileList, packageFromSong, PackageError, songFromZip, SONG_OR_ZIP_ACCEPT, type LevelPackage } from '../levels/package';
 import { getBest, settings } from '../game/settings';
 import { ambient } from '../render/stage';
-import { alertBox, choiceBox, confirmBox, DIFFICULTY_CHOICES, fileButton, fileReadError, h, isTyping, SENSITIVITY_CHOICES, show, stars, toast, warnIfHuge, type Screen } from './dom';
+import { alertBox, choiceBox, confirmBox, pguBadge, DIFFICULTY_CHOICES, fileButton, fileReadError, h, isTyping, SENSITIVITY_CHOICES, show, toast, warnIfHuge, type Screen } from './dom';
 import { PlayScreen } from './play';
 import { speedSelect } from './speed';
 import { openSongGenerator } from './songgen';
@@ -16,6 +16,14 @@ import { addPermanently, fetchRemote, loadFeatured, onlineAvailable, openOnlineL
 let lastSelected: string | null = null;
 let lastAuto = false;
 let lastNoFail = false;
+/** 기록 모드 (체크포인트 안 씀) — 기기에 기억 */
+let lastRecord = (() => {
+  try {
+    return localStorage.getItem('orbit.recordMode') === '1';
+  } catch {
+    return false;
+  }
+})();
 
 /** 레벨 선택: 카드 목록 + 미리듣기. */
 export class SelectScreen implements Screen {
@@ -37,6 +45,7 @@ export class SelectScreen implements Screen {
   };
   private autoBox!: HTMLInputElement;
   private noFailBox!: HTMLInputElement;
+  private recordBox!: HTMLInputElement;
   /** 영구 목록 추가·빼기 버튼 (고른 레벨에 따라 글자가 바뀐다) */
   private permBtn: HTMLButtonElement | null = null;
   /** 영구 목록 레벨의 음원·그림을 받는 중 */
@@ -50,6 +59,18 @@ export class SelectScreen implements Screen {
     this.cards = h('div', { class: 'cards' });
     this.autoBox = h('input', { type: 'checkbox', checked: lastAuto, onchange: () => (lastAuto = this.autoBox.checked) });
     this.noFailBox = h('input', { type: 'checkbox', checked: lastNoFail, onchange: () => (lastNoFail = this.noFailBox.checked) });
+    this.recordBox = h('input', {
+      type: 'checkbox',
+      checked: lastRecord,
+      onchange: () => {
+        lastRecord = this.recordBox.checked;
+        try {
+          localStorage.setItem('orbit.recordMode', lastRecord ? '1' : '0');
+        } catch {
+          /* 기억 못 해도 이번엔 적용 */
+        }
+      },
+    });
     root.append(
       h(
         'div',
@@ -82,6 +103,7 @@ export class SelectScreen implements Screen {
           { class: 'select-bar' },
           h('label', { class: 'row' }, this.autoBox, '자동 플레이'),
           h('label', { class: 'row', title: '놓치거나 과부하가 와도 실패하지 않고 끝까지 — 결과에 판정별 횟수가 나와요 (기록은 안 남아요)' }, this.noFailBox, '무적 모드'),
+          h('label', { class: 'row', title: '체크포인트를 쓰지 않아요 — 실패하면 처음부터. 온라인 순위는 체크포인트를 안 쓴 기록만 올라가요' }, this.recordBox, '기록 모드'),
           h('label', { class: 'row' }, '속도', h('div', { style: 'width:120px' }, speedSelect())),
           h('span', { class: 'grow dim' }, 'Enter로 시작 · 방향키로 선택'),
           onlineAvailable() ? h('button', { class: 'btn small', onclick: () => this.sel && void openRanking(this.sel) }, '순위') : null,
@@ -174,7 +196,7 @@ export class SelectScreen implements Screen {
   private render(): void {
     this.cards.innerHTML = '';
     if (onlineAvailable() && !currentProfile())
-      this.cards.append(h('div', { class: 'dim', style: 'padding:8px 24px' }, '로그인하면 모든 사람의 영구 목록 레벨이 보여요 (타이틀 화면의 로그인).'));
+      this.cards.append(h('div', { class: 'dim', style: 'padding:4px 8px;grid-column:1/-1' }, '로그인하면 모든 사람의 영구 목록 레벨이 보여요 (타이틀 화면의 로그인).'));
     if (!library.items.length)
       this.cards.append(h('div', { class: 'dim', style: 'padding:24px' }, '아직 레벨이 없어요 — 위의 버튼으로 레벨을 불러오거나, 레벨 에디터에서 만들어 "영구 추가"로 목록에 올려 주세요.'));
     for (const p of library.items) {
@@ -197,7 +219,7 @@ export class SelectScreen implements Screen {
         ),
         h('div', { class: 'meta' }, `${m.artist}${m.author ? ' · 제작 ' + m.author : ''}`),
         h('div', { class: 'meta' }, `${p.level.settings.bpm} BPM · ${p.level.path.length + 1} 타일`),
-        h('div', { class: 'stars' }, stars(m.difficulty)),
+        h('div', { class: 'stars' }, pguBadge(m.pgu)),
         h('div', { class: 'best' }, best === null ? '기록 없음' : `최고 정확도 ${best.toFixed(2)}%`),
       );
       this.cards.append(card);
@@ -315,7 +337,7 @@ export class SelectScreen implements Screen {
       toast('레벨을 받는 중이에요 — 잠시 뒤 다시 눌러 주세요', 2500);
       return;
     }
-    void show(new PlayScreen(p, { autoplay: this.autoBox.checked, noFail: this.noFailBox.checked, back: () => new SelectScreen() }));
+    void show(new PlayScreen(p, { autoplay: this.autoBox.checked, noFail: this.noFailBox.checked, recordMode: this.recordBox.checked, back: () => new SelectScreen() }));
   }
 
   exit(): void {
