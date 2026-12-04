@@ -10,6 +10,7 @@ import { speedSelect } from './speed';
 import { openSongGenerator } from './songgen';
 import { openMp3Converter } from './convert';
 import { TitleScreen } from './title';
+import { currentProfile, onProfile } from '../online/cloud';
 import { addPermanently, fetchRemote, loadFeatured, onlineAvailable, openOnlineLevels, openRanking, removePermanently, uploadSelected } from './online';
 
 let lastSelected: string | null = null;
@@ -97,17 +98,28 @@ export class SelectScreen implements Screen {
     const init = (lastSelected && library.get(lastSelected)) || library.items[0];
     if (init) this.select(init);
     window.addEventListener('keydown', this.keyHandler);
-    // 모든 사람의 영구 목록 (온라인)
-    void loadFeatured().then((list) => {
-      let added = false;
-      for (const p of list) {
-        if (library.get(p.id)) continue;
-        library.add(p);
-        added = true;
-      }
-      if (added && this.cards.isConnected) this.render();
-    });
+    // 모든 사람의 영구 목록 (온라인 — 로그인한 사람만 읽을 수 있어 로그인하면 다시 받는다)
+    const pull = () =>
+      void loadFeatured().then((list) => {
+        let added = false;
+        for (const p of list) {
+          if (library.get(p.id)) continue;
+          library.add(p);
+          added = true;
+        }
+        if (added && this.cards.isConnected) this.render();
+      });
+    pull();
+    if (onlineAvailable()) {
+      let was = !!currentProfile();
+      this.offProfile = onProfile((p) => {
+        if (p && !was) pull();
+        was = !!p;
+        if (this.cards?.isConnected) this.render();
+      });
+    }
   }
+  private offProfile: (() => void) | null = null;
 
   /** 고른 레벨을 에디터로 (복사본). 에디터에 고치던 레벨이 있으면 묻는다. */
   private async openEditor(): Promise<void> {
@@ -161,6 +173,8 @@ export class SelectScreen implements Screen {
 
   private render(): void {
     this.cards.innerHTML = '';
+    if (onlineAvailable() && !currentProfile())
+      this.cards.append(h('div', { class: 'dim', style: 'padding:8px 24px' }, '로그인하면 모든 사람의 영구 목록 레벨이 보여요 (타이틀 화면의 로그인).'));
     if (!library.items.length)
       this.cards.append(h('div', { class: 'dim', style: 'padding:24px' }, '아직 레벨이 없어요 — 위의 버튼으로 레벨을 불러오거나, 레벨 에디터에서 만들어 "영구 추가"로 목록에 올려 주세요.'));
     for (const p of library.items) {
@@ -308,6 +322,8 @@ export class SelectScreen implements Screen {
     ambient(false);
     this.previewToken++;
     window.removeEventListener('keydown', this.keyHandler);
+    this.offProfile?.();
+    this.offProfile = null;
     const eng = audio();
     eng.stop();
     const g = eng.musicGain.gain;

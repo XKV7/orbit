@@ -5,6 +5,7 @@ import {
   deleteLevel,
   downloadLevel,
   featureLevel,
+  authReady,
   canManagePermanent,
   PERMANENT_SUFFIX,
   listFeatured,
@@ -155,6 +156,7 @@ const mb = (n: number) => `${(n / 1048576).toFixed(1)}MB`;
 
 /** 온라인 레벨 목록. 받은 레벨을 onPick으로 넘긴다. */
 export async function openOnlineLevels(onPick: (pkg: LevelPackage) => void): Promise<void> {
+  if (!(await ensureSignedIn('온라인 레벨은 로그인한 사람만 볼 수 있어요.'))) return;
   const m = modal('온라인 레벨', true);
   m.body.append(h('p', null, '불러오는 중…'));
   let items: CloudLevel[];
@@ -389,7 +391,10 @@ let featuredOnce: Promise<LevelPackage[]> | null = null;
 /** 영구 목록 (세션에 한 번만 받는다). 온라인을 못 쓰거나 실패하면 빈 목록. */
 export function loadFeatured(): Promise<LevelPackage[]> {
   if (!onlineAvailable()) return Promise.resolve([]);
-  featuredOnce ??= listFeatured().catch((e) => {
+  // 서버 규칙: 로그인한 사람만 읽기 (#135) — 로그인 상태가 정해진 뒤, 로그인 안 했으면 빈 목록 (다시 시도할 수 있게 기억 안 함)
+  featuredOnce ??= authReady()
+    .then(() => (currentProfile() ? listFeatured() : Promise.reject(new Error('로그인 안 함'))))
+    .catch((e) => {
     console.warn('[ORBIT] 영구 목록을 불러오지 못함', e);
     featuredOnce = null;
     return [];
@@ -407,6 +412,7 @@ export async function fetchRemote(pkg: LevelPackage): Promise<LevelPackage> {
 /** 선택한 레벨의 순위표. */
 export async function openRanking(pkg: LevelPackage): Promise<void> {
   const key = rankKey(pkg);
+  if (key && !(await ensureSignedIn('순위는 로그인한 사람만 볼 수 있어요.'))) return;
   const m = modal(`순위 — ${pkg.level.meta.title}`);
   if (!key) {
     m.body.append(h('p', null, '이 레벨은 순위가 없습니다. 온라인 레벨·게임에 포함된 레벨·원작 맵(.adofai·zip)에서 순위가 기록됩니다.'));

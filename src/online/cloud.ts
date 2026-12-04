@@ -55,6 +55,16 @@ function sdk(): Promise<Sdk> {
   sdkPromise ??= (async () => {
     const [{ initializeApp }, fa, fs] = await Promise.all([import('firebase/app'), import('firebase/auth'), import('firebase/firestore')]);
     const app = initializeApp(firebaseConfig!);
+    // App Check (reCAPTCHA v3): 이 사이트에서 온 요청만 Firebase가 받게 — 사이트 키가 있을 때만 (콘솔에서 '적용'을 켜야 실제로 막힌다)
+    const env = import.meta.env as Record<string, string | undefined>;
+    if (env.VITE_FIREBASE_APPCHECK_KEY && env.VITE_FIREBASE_EMULATOR !== '1') {
+      try {
+        const ac = await import('firebase/app-check');
+        ac.initializeAppCheck(app, { provider: new ac.ReCaptchaV3Provider(env.VITE_FIREBASE_APPCHECK_KEY), isTokenAutoRefreshEnabled: true });
+      } catch (e) {
+        console.warn('[ORBIT] App Check 시작 실패', e);
+      }
+    }
     const auth = fa.getAuth(app);
     const db = fs.getFirestore(app);
     // 로컬 시험용: VITE_FIREBASE_EMULATOR=1 이면 에뮬레이터에 연결
@@ -97,6 +107,13 @@ function emit(): void {
   for (const fn of listeners) fn(me);
 }
 
+let authResolved: () => void = () => {};
+const authReadyP = new Promise<void>((r) => (authResolved = r));
+/** 처음 로그인 상태(유지된 로그인 포함)가 정해질 때까지 기다린다 (최대 5초). */
+export function authReady(): Promise<void> {
+  return Promise.race([authReadyP, new Promise<void>((r) => setTimeout(r, 5000))]);
+}
+
 /** 앱 시작 시 호출: 로그인 유지·리디렉트 결과를 반영하고 설정을 동기화한다. */
 export async function initOnline(onSignedIn: (uid: string) => Promise<void>): Promise<void> {
   if (!onlineAvailable()) return;
@@ -107,10 +124,12 @@ export async function initOnline(onSignedIn: (uid: string) => Promise<void>): Pr
       if (!u) {
         me = null;
         emit();
+        authResolved();
         return;
       }
       me = { uid: u.uid, name: await loadNickname(u) };
       emit();
+      authResolved();
       try {
         await onSignedIn(u.uid);
       } catch (e) {
