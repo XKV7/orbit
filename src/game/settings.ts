@@ -33,6 +33,11 @@ export interface UserSettings {
    * low = 화면 해상도 1배·빛 번짐·잡음·글리치 끔 (렉이 심한 태블릿·폰)
    */
   graphics: GraphicsMode;
+  /**
+   * 보이는 범위 (%, 100 = 기본). 원작의 화면 배율(에디터에서 줌한 배율이 플레이에도 적용되는 userSizeMultiplier)처럼
+   * 125면 화면이 1.25배 넓게 보인다(작게). 카메라 이벤트의 줌에 곱해진다.
+   */
+  viewRange: number;
 }
 
 export type GraphicsMode = 'auto' | 'high' | 'medium' | 'low';
@@ -68,6 +73,7 @@ export function defaultUserSettings(): UserSettings {
     showStats: true,
     showHitMeter: true,
     graphics: 'auto',
+    viewRange: 100,
   };
 }
 
@@ -124,7 +130,7 @@ export function applyRemoteSettings(remote: Record<string, unknown>, at: number)
     if (!(k in remote) || typeof v !== typeof d[k] || (typeof v === 'number' && !Number.isFinite(v))) continue;
     if (k === 'difficulty' && !['lenient', 'normal', 'strict'].includes(v as string)) continue;
     // 그래픽 품질은 기기마다 (PC는 높음, 태블릿은 낮음처럼) — 온라인 동기화로 덮어쓰지 않는다
-    if (k === 'graphics') continue;
+    if (k === 'graphics' || k === 'viewRange') continue;
     cur[k] = v;
   }
   saveSettings(at, false);

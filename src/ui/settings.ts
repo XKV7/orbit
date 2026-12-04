@@ -89,6 +89,17 @@ export class SettingsScreen implements Screen {
       h('option', { value: 'low' }, '낮음 — 렉이 심할 때: 해상도 낮춤 + 빛 번짐·잡음 끔'),
     );
     gfx.value = settings.graphics;
+    const range = h(
+      'select',
+      {
+        onchange: () => {
+          settings.viewRange = Number(range.value);
+          saveSettings();
+        },
+      },
+      ...[80, 90, 100, 110, 125, 140, 160, 180, 200].map((v) => h('option', { value: String(v) }, v === 100 ? '100% (기본)' : `${v}%${v > 100 ? ' — 더 넓게' : ' — 더 크게'}`)),
+    );
+    range.value = String([80, 90, 100, 110, 125, 140, 160, 180, 200].includes(settings.viewRange) ? settings.viewRange : 100);
 
     root.append(
       h(
@@ -139,6 +150,8 @@ export class SettingsScreen implements Screen {
             h('label', { class: 'row' }, toggle('lockAspect'), h('span', { class: 'dim' }, '원작 맵은 원작 모니터 화면(16:9)과 똑같은 범위만 보이게 — 남는 곳은 검은 띠, 작아질 수 있음')),
             h('label', null, '플레이 중 전체 화면'),
             h('label', { class: 'row' }, toggle('fullscreen'), h('span', { class: 'dim' }, '휴대폰·태블릿에서 플레이할 때 주소창과 아래 버튼을 숨겨 화면을 꽉 채움')),
+            h('label', null, '보이는 범위'),
+            h('label', { class: 'row' }, range, h('span', { class: 'dim' }, '원작의 화면 배율처럼 — 화면이 너무 확대돼 보이면 125~160%로 (기기마다 따로 저장)')),
             h('label', null, '그래픽 품질'),
             gfx,
             h('label', null, '효과 줄이기'),
