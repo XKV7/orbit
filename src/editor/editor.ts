@@ -1330,7 +1330,7 @@ export class EditorScreen implements Screen {
     void alertBox('추가됨', ['레벨 선택 화면에 추가했습니다 (이번 세션 동안 유지).']);
   }
 
-  /** 모든 사람의 레벨 목록에 영구 추가 (비밀번호·로그인·온라인 올리기). */
+  /** 모든 사람의 레벨 목록에 영구 추가 (로그인·'-MAFD' 계정 확인·온라인 올리기). */
   private async addPermanent(): Promise<void> {
     const r = validateLevel(this.level);
     if (!r.ok) {
@@ -1382,7 +1382,7 @@ export class EditorScreen implements Screen {
           h('button', { class: 'btn small cool', title: '만든 맵의 타일 치는 순간에 맞춰 곡을 만들어 음원으로 넣어요 (장르 선택)', onclick: () => void this.songFromChart() }, '채보로 노래 만들기'),
           h('button', { class: 'btn small', onclick: () => this.addToLibrary() }, '목록에 추가'),
           onlineAvailable()
-            ? h('button', { class: 'btn small', title: '비밀번호가 필요해요 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요', onclick: () => void this.addPermanent() }, '영구 추가')
+            ? h('button', { class: 'btn small', title: "이름이 '-MAFD'로 끝나는 계정만 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요", onclick: () => void this.addPermanent() }, '영구 추가')
             : null,
           h('span', { class: 'grow' }),
           this.recBadge,

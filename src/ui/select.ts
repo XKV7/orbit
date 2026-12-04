@@ -86,7 +86,7 @@ export class SelectScreen implements Screen {
           onlineAvailable() ? h('button', { class: 'btn small', onclick: () => this.sel && void openRanking(this.sel) }, '순위') : null,
           onlineAvailable() ? h('button', { class: 'btn small', onclick: () => this.sel && void uploadSelected(this.sel) }, '올리기') : null,
           onlineAvailable()
-            ? (this.permBtn = h('button', { class: 'btn small', title: '비밀번호가 필요해요 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요', onclick: () => void this.togglePermanent() }, '영구 추가') as HTMLButtonElement)
+            ? (this.permBtn = h('button', { class: 'btn small', title: "이름이 '-MAFD'로 끝나는 계정만 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요", onclick: () => void this.togglePermanent() }, '영구 추가') as HTMLButtonElement)
             : null,
           h('button', { class: 'btn small', title: '고른 레벨을 레벨 에디터로 열어 고쳐요 (복사본 — 목록의 원본은 그대로)', onclick: () => void this.openEditor() }, '에디터로 열기'),
           h('button', { class: 'btn primary', onclick: () => this.play() }, '플레이'),
@@ -120,7 +120,7 @@ export class SelectScreen implements Screen {
     openInEditor(full);
   }
 
-  /** 고른 레벨을 영구 목록에 넣거나 뺀다 (비밀번호). */
+  /** 고른 레벨을 영구 목록에 넣거나 뺀다 ('-MAFD' 계정). */
   private async togglePermanent(): Promise<void> {
     const p = this.sel;
     if (!p) return;
