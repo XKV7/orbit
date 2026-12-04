@@ -300,19 +300,14 @@ async function uploadPkg(pkg: LevelPackage, permanent = false): Promise<string |
 /**
  * 영구 추가·빼기 비밀번호 (SHA-256('orbit:' + 비밀번호)). 화면 잠금 정도 — 서버 규칙은 '-MAFD' 계정인지 따로 확인한다.
  */
-const PERMANENT_KEY = '322ff5f636d7df896cd0b7ff6dd59a90763f8cf8c3d1b6ab825d4f166727a889';
-
-async function sha256(s: string): Promise<string> {
-  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
-  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-/** 비밀번호를 묻고 맞으면 true. */
-async function askPassword(title: string): Promise<boolean> {
-  const v = await inputBox(title, '비밀번호를 입력하세요.', '');
-  if (v === null) return false;
-  if ((await sha256('orbit:' + v.trim())) === PERMANENT_KEY) return true;
-  await alertBox('비밀번호가 틀렸습니다', ['영구 목록은 비밀번호를 아는 사람만 바꿀 수 있어요.']);
+async function ensureManager(why: string): Promise<boolean> {
+  if (!(await ensureSignedIn(why))) return false;
+  const name = currentProfile()?.name;
+  if (canManagePermanent(name)) return true;
+  await alertBox('영구 목록 권한이 없어요', [
+    `계정 이름이 '${PERMANENT_SUFFIX}'로 끝나는 계정만 영구 목록을 바꿀 수 있어요.`,
+    `지금 이름: ${name ?? '(없음)'} — 온라인 화면에서 이름을 '…${PERMANENT_SUFFIX}'로 바꾼 뒤 다시 해 주세요.`,
+  ]);
   return false;
 }
 
