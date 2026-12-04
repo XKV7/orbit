@@ -152,11 +152,40 @@ export function getBest(id: string): number | null {
   return bests()[id] ?? null;
 }
 
-/** 최고 정확도 갱신. 갱신되면 true. */
-export function submitBest(id: string, acc: number): boolean {
+/** 판정 난이도 이름 (기록 옆에 붙인다) */
+export const JUDGE_NAME: Record<JudgeDifficulty, string> = { lenient: '느슨', normal: '보통', strict: '엄격' };
+
+const BEST_DIFF_KEY = 'orbit.best.diff.v1';
+let bestDiffCache: Record<string, JudgeDifficulty> | null = null;
+function bestDiffs(): Record<string, JudgeDifficulty> {
+  if (!bestDiffCache) {
+    try {
+      bestDiffCache = JSON.parse(localStorage.getItem(BEST_DIFF_KEY) ?? '{}') as Record<string, JudgeDifficulty>;
+    } catch {
+      bestDiffCache = {};
+    }
+  }
+  return bestDiffCache;
+}
+/** 최고 기록을 낸 판정 난이도 (모르면 null — 이 기능 전 기록·다른 기기에서 동기화된 기록) */
+export function getBestDiff(id: string): JudgeDifficulty | null {
+  return bestDiffs()[id] ?? null;
+}
+
+/** 최고 정확도 갱신 (그때의 판정 난이도도 기억). 갱신되면 true. */
+export function submitBest(id: string, acc: number, diff?: JudgeDifficulty): boolean {
   const b = bests();
   if (b[id] !== undefined && b[id] >= acc) return false;
   b[id] = acc;
+  if (diff) {
+    const d = bestDiffs();
+    d[id] = diff;
+    try {
+      localStorage.setItem(BEST_DIFF_KEY, JSON.stringify(d));
+    } catch {
+      /* 저장 못 해도 기록은 남긴다 */
+    }
+  }
   storeBests();
   changeHook?.();
   return true;

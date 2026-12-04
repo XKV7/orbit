@@ -77,7 +77,8 @@ service cloud.firestore {
         && shortString(request.resource.data.name, 20)
         && request.resource.data.acc is number
         && request.resource.data.acc >= 0 && request.resource.data.acc <= 100
-        && request.resource.data.at == request.time;
+        && request.resource.data.at == request.time
+        && (!('diff' in request.resource.data) || request.resource.data.diff in ['lenient', 'normal', 'strict']);
       allow update: if signedIn()
         && resource.data.uid == request.auth.uid
         && request.resource.data.uid == request.auth.uid
@@ -85,7 +86,8 @@ service cloud.firestore {
         && shortString(request.resource.data.name, 20)
         && request.resource.data.acc is number
         && request.resource.data.acc > resource.data.acc && request.resource.data.acc <= 100
-        && request.resource.data.at == request.time;
+        && request.resource.data.at == request.time
+        && (!('diff' in request.resource.data) || request.resource.data.diff in ['lenient', 'normal', 'strict']);
       allow delete: if false;
     }
 

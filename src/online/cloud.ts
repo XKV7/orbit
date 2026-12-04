@@ -45,6 +45,8 @@ export interface ScoreRow {
   name: string;
   acc: number;
   at: number;
+  /** 판정 난이도 (lenient·normal·strict, 예전 기록은 없음) */
+  diff?: string;
 }
 
 interface Sdk {
@@ -450,7 +452,7 @@ export function adofaiRankKey(level: LevelPackage['level']): string {
   return `adofai-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-export async function submitScore(key: string, acc: number): Promise<boolean> {
+export async function submitScore(key: string, acc: number, diff?: string): Promise<boolean> {
   if (!me) return false;
   const { db, fs } = await sdk();
   const ref = fs.doc(db, 'scores', `${key}__${me.uid}`);
@@ -458,7 +460,7 @@ export async function submitScore(key: string, acc: number): Promise<boolean> {
   const prev = cur.exists() ? Number(cur.data().acc) : -1;
   const a = Math.round(acc * 100) / 100;
   if (a <= prev) return false;
-  await fs.setDoc(ref, { levelKey: key, uid: me.uid, name: me.name, acc: a, at: fs.serverTimestamp() });
+  await fs.setDoc(ref, { levelKey: key, uid: me.uid, name: me.name, acc: a, at: fs.serverTimestamp(), ...(diff ? { diff } : {}) });
   return true;
 }
 
@@ -469,7 +471,7 @@ export async function topScores(key: string, n = 20): Promise<ScoreRow[]> {
   const rows: ScoreRow[] = [];
   snap.forEach((d) => {
     const x = d.data();
-    rows.push({ uid: String(x.uid), name: String(x.name ?? ''), acc: Number(x.acc) || 0, at: x.at?.toMillis?.() ?? 0 });
+    rows.push({ uid: String(x.uid), name: String(x.name ?? ''), acc: Number(x.acc) || 0, at: x.at?.toMillis?.() ?? 0, diff: typeof x.diff === 'string' ? x.diff : undefined });
   });
   rows.sort((a, b) => b.acc - a.acc || a.at - b.at);
   return rows.slice(0, n);

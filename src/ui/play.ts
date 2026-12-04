@@ -304,11 +304,11 @@ export class PlayScreen implements Screen, GameHud {
       return;
     }
     const ranked = !r.autoplay && !r.noFail && r.speed === 1;
-    const newBest = ranked && submitBest(this.pkg.id, r.accuracy);
+    const newBest = ranked && submitBest(this.pkg.id, r.accuracy, settings.difficulty);
     // 로그인했고 순위가 있는 레벨이면 온라인 기록도 (더 높을 때만)
     // 온라인 순위는 체크포인트를 한 번도 안 쓴 클리어만 (모든 맵)
     const key = ranked && r.checkpointUses === 0 ? rankKey(this.pkg) : null;
-    if (key && currentProfile()) void submitScore(key, r.accuracy).catch((e) => console.warn('[ORBIT] 기록 올리기 실패', e));
+    if (key && currentProfile()) void submitScore(key, r.accuracy, settings.difficulty).catch((e) => console.warn('[ORBIT] 기록 올리기 실패', e));
     void show(new ResultScreen(this.pkg, r, newBest, this.opts));
   }
 }
