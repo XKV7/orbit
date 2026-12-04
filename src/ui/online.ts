@@ -409,14 +409,14 @@ export async function openRanking(pkg: LevelPackage): Promise<void> {
   const key = rankKey(pkg);
   const m = modal(`순위 — ${pkg.level.meta.title}`);
   if (!key) {
-    m.body.append(h('p', null, '이 레벨은 순위가 없습니다. 온라인에 올린 뒤 "온라인 레벨"에서 받은 레벨이나, 게임에 포함된 레벨에서 순위가 기록됩니다.'));
+    m.body.append(h('p', null, '이 레벨은 순위가 없습니다. 온라인 레벨·게임에 포함된 레벨·원작 맵(.adofai·zip)에서 순위가 기록됩니다.'));
     return;
   }
   m.body.append(h('p', null, '불러오는 중…'));
   try {
     const rows = await topScores(key);
     m.body.innerHTML = '';
-    if (!rows.length) m.body.append(h('p', null, '아직 기록이 없습니다. 로그인하고 클리어하면 첫 기록이 됩니다.'));
+    if (!rows.length) m.body.append(h('p', null, '아직 기록이 없습니다. 로그인하고 체크포인트 없이 클리어하면 첫 기록이 됩니다 (자동 플레이·무적 모드·연습 속도 제외).'));
     const me = currentProfile();
     const table = h('table', { class: 'rank' });
     rows.forEach((r, i) => table.append(h('tr', { class: me && r.uid === me.uid ? 'me' : '' }, h('td', null, String(i + 1)), h('td', null, r.name), h('td', null, `${r.acc.toFixed(2)}%`))));
