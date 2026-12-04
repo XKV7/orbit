@@ -1,7 +1,7 @@
 rules_version = '2';
 
 // ORBIT 온라인 데이터 규칙.
-// - 레벨·순위: 누구나 읽기, 로그인한 사람만 쓰기, 자기 것만 고치기·지우기
+// - 레벨·순위·영구 목록: 로그인한 사람만 읽기 (게임 밖에서 주소로 바로 받아 가지 못하게 — #135), 자기 것만 고치기·지우기
 // - users/{uid}: 본인만 읽기·쓰기
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -16,7 +16,7 @@ service cloud.firestore {
     }
 
     match /levels/{levelId} {
-      allow read: if true;
+      allow read: if signedIn();
       allow create: if signedIn()
         && request.resource.data.ownerUid == request.auth.uid
         && request.resource.data.ready == false
@@ -37,7 +37,7 @@ service cloud.firestore {
       allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
 
       match /chunks/{chunkId} {
-        allow read: if true;
+        allow read: if signedIn();
         allow create: if signedIn()
           && levelOwner(levelId) == request.auth.uid
           && request.resource.data.data is bytes
@@ -58,7 +58,7 @@ service cloud.firestore {
     // 모든 사람의 레벨 목록에 영구로 고정한 레벨 (문서 ID = levels의 ID).
     // 고정: '-MAFD' 계정이 자기가 올린 레벨만. 빼기: 고정한 계정 또는 '-MAFD' 계정
     match /featured/{levelId} {
-      allow read: if true;
+      allow read: if signedIn();
       allow create: if isMafd()
         && levelOwner(levelId) == request.auth.uid
         && request.resource.data.keys().hasOnly(['by', 'at'])
@@ -68,7 +68,7 @@ service cloud.firestore {
     }
 
     match /scores/{scoreId} {
-      allow read: if true;
+      allow read: if signedIn();
       // 문서 ID = {levelKey}__{uid}, 자기 기록만, 더 높을 때만 갱신
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
