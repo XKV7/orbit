@@ -18,6 +18,11 @@ import { firebaseConfig, onlineAvailable } from './config';
 export const CHUNK_BYTES = 750_000;
 /** 올릴 수 있는 파일 하나의 최대 크기. */
 export const MAX_FILE_BYTES = 15 * 1024 * 1024;
+/** 레벨 하나에 올릴 수 있는 파일 수 (firestore.rules와 같음) */
+export const MAX_FILES = 200;
+/** 레벨 데이터가 이보다 크면(문서 한도 1MB) 조각 파일로 올린다 */
+const LEVEL_INLINE_MAX = 850_000;
+const LEVEL_FILE = '__level.orbit.json';
 
 export interface CloudLevel {
   id: string;
@@ -220,6 +225,15 @@ export async function uploadLevel(pkg: LevelPackage, files: { name: string; data
   for (const f of files) if (f.data.length > MAX_FILE_BYTES) throw new Error(`'${f.name}'이(가) 너무 큽니다 (${(f.data.length / 1048576).toFixed(1)}MB, 최대 15MB).`);
   const { db, fs } = await sdk();
   const lv = pkg.level;
+  // 큰 레벨(장식·이벤트가 많은 원작 맵)은 레벨 데이터도 조각 파일로 — 문서에는 빈 문자열
+  let levelJson = serializeLevel(lv);
+  let levelInFiles = false;
+  if (levelJson.length >= LEVEL_INLINE_MAX) {
+    files = [...files, { name: LEVEL_FILE, data: new TextEncoder().encode(levelJson) }];
+    levelJson = '';
+    levelInFiles = true;
+  }
+  if (files.length > MAX_FILES) throw new Error(`파일이 너무 많습니다 (${files.length}개, 최대 ${MAX_FILES}개).`);
   const ref = fs.doc(fs.collection(db, 'levels'));
   const total = files.reduce((s, f) => s + f.data.length, 0);
   await fs.setDoc(ref, {
@@ -233,7 +247,8 @@ export async function uploadLevel(pkg: LevelPackage, files: { name: string; data
     hasSong: files.some((f) => f.name === lv.settings.songFile),
     bytes: total,
     files: files.map((f) => ({ name: f.name, size: f.data.length, chunks: Math.max(1, Math.ceil(f.data.length / CHUNK_BYTES)) })),
-    levelJson: serializeLevel(lv),
+    levelJson,
+    levelInFiles,
     ready: false,
     createdAt: fs.serverTimestamp(),
   });
@@ -285,8 +300,6 @@ export async function downloadLevel(docId: string, onProgress?: (r: number) => v
   const snap = await fs.getDoc(fs.doc(db, 'levels', docId));
   if (!snap.exists()) throw new Error('레벨이 삭제되었습니다.');
   const x = snap.data();
-  const r = parseLevelJson(String(x.levelJson ?? ''));
-  if (!r.ok) throw new Error(`레벨 데이터가 손상되었습니다: ${r.errors[0] ?? ''}`);
   const metas = (x.files ?? []) as { name: string; size: number; chunks: number }[];
   const chunks = await fs.getDocs(fs.collection(db, 'levels', docId, 'chunks'));
   const parts = new Map<number, Uint8Array[]>();
@@ -309,6 +322,10 @@ export async function downloadLevel(docId: string, onProgress?: (r: number) => v
     }
     files.set(m.name.split('/').pop() ?? m.name, out);
   });
+  const inline = files.get(LEVEL_FILE);
+  files.delete(LEVEL_FILE);
+  const r = parseLevelJson(inline ? new TextDecoder().decode(inline) : String(x.levelJson ?? ''));
+  if (!r.ok) throw new Error(`레벨 데이터가 손상되었습니다: ${r.errors[0] ?? ''}`);
   const warnings = [...r.warnings];
   if (r.level.settings.songFile && !findFile(files, r.level.settings.songFile)) warnings.push('음원을 받지 못해 합성 비트로 대체합니다.');
   // 원작 레벨 파일이 같이 올라와 있으면 지금 변환기로 다시 변환 (변환 개선이 바로 반영되게)
@@ -336,7 +353,7 @@ export async function listFeatured(): Promise<LevelPackage[]> {
       try {
         const lv = await fs.getDoc(fs.doc(db, 'levels', d.id));
         if (!lv.exists() || !lv.data().ready) return null;
-        const r = parseLevelJson(String(lv.data().levelJson ?? ''));
+        const r = parseLevelJson(lv.data().levelInFiles ? await levelJsonFromChunks(d.id, lv.data()) : String(lv.data().levelJson ?? ''));
         if (!r.ok) return null;
         return { id: cloudPackageId(d.id), level: r.level, files: new Map(), builtin: false, warnings: [], featured: d.id, remote: d.id };
       } catch {
@@ -358,6 +375,28 @@ async function storeNickname(): Promise<void> {
   if (!me) return;
   const { db, fs } = await sdk();
   await fs.setDoc(fs.doc(db, 'users', me.uid), { nickname: me.name }, { merge: true });
+}
+
+/** 조각 파일로 올린 레벨 데이터만 받는다 (영구 목록 — 음원·그림은 고를 때). */
+async function levelJsonFromChunks(docId: string, x: Record<string, unknown>): Promise<string> {
+  const { db, fs } = await sdk();
+  const metas = (x.files ?? []) as { name: string; size: number; chunks: number }[];
+  const fi = metas.findIndex((m) => m.name === LEVEL_FILE);
+  if (fi < 0) return '';
+  const snap = await fs.getDocs(fs.query(fs.collection(db, 'levels', docId, 'chunks'), fs.where('f', '==', fi)));
+  const arr: Uint8Array[] = [];
+  snap.forEach((c) => {
+    const d = c.data();
+    arr[d.i] = (d.data as import('firebase/firestore').Bytes).toUint8Array();
+  });
+  if (arr.length !== metas[fi].chunks || arr.some((a) => !a)) return '';
+  const out = new Uint8Array(metas[fi].size);
+  let o = 0;
+  for (const a of arr) {
+    out.set(a, o);
+    o += a.length;
+  }
+  return new TextDecoder().decode(out);
 }
 
 export async function featureLevel(docId: string): Promise<void> {

@@ -29,7 +29,7 @@ service cloud.firestore {
         && request.resource.data.bpm is number
         && request.resource.data.tiles is int
         && request.resource.data.files is list
-        && request.resource.data.files.size() <= 8;
+        && request.resource.data.files.size() <= 200;  // 원작 맵은 그림이 수십 장 (예전 8개 제한에 걸려 '권한 없음')
       // 올린 사람은 업로드 완료 표시(ready)만 바꿀 수 있다
       allow update: if signedIn()
         && resource.data.ownerUid == request.auth.uid
