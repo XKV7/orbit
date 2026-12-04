@@ -55,12 +55,12 @@ function sdk(): Promise<Sdk> {
   sdkPromise ??= (async () => {
     const [{ initializeApp }, fa, fs] = await Promise.all([import('firebase/app'), import('firebase/auth'), import('firebase/firestore')]);
     const app = initializeApp(firebaseConfig!);
-    // App Check (reCAPTCHA v3): 이 사이트에서 온 요청만 Firebase가 받게 — 사이트 키가 있을 때만 (콘솔에서 '적용'을 켜야 실제로 막힌다)
+    // App Check (Fraud Defense = reCAPTCHA Enterprise, 클래식 v3는 지원 종료): 이 사이트에서 온 요청만 Firebase가 받게 — 사이트 키가 있을 때만 (콘솔에서 '적용'을 켜야 실제로 막힌다)
     const env = import.meta.env as Record<string, string | undefined>;
     if (env.VITE_FIREBASE_APPCHECK_KEY && env.VITE_FIREBASE_EMULATOR !== '1') {
       try {
         const ac = await import('firebase/app-check');
-        ac.initializeAppCheck(app, { provider: new ac.ReCaptchaV3Provider(env.VITE_FIREBASE_APPCHECK_KEY), isTokenAutoRefreshEnabled: true });
+        ac.initializeAppCheck(app, { provider: new ac.ReCaptchaEnterpriseProvider(env.VITE_FIREBASE_APPCHECK_KEY), isTokenAutoRefreshEnabled: true });
       } catch (e) {
         console.warn('[ORBIT] App Check 시작 실패', e);
       }
