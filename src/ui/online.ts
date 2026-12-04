@@ -277,6 +277,20 @@ async function uploadPkg(pkg: LevelPackage, permanent = false): Promise<string |
   try {
     const shrunk = await shrinkSong(pkg, files);
     files = shrunk.files;
+    // 15MB 넘는 파일(대개 배경 동영상)은 빼고 올릴지 묻는다 — 무료 저장 공간(1GB)·전송량 때문에 한도를 늘리지 않음
+    const big = files.filter((f) => f.data.length > MAX_FILE_BYTES);
+    if (big.length) {
+      const isVideo = (n: string) => /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i.test(n);
+      const list = big.map((f) => `'${f.name}' (${(f.data.length / 1048576).toFixed(1)}MB)`).join(', ');
+      const what = big.every((f) => isVideo(f.name)) ? '배경 동영상 없이' : '그 파일 없이';
+      const skip = await confirmBox(
+        '큰 파일은 빼고 올릴까요?',
+        `${list} — 파일 하나는 최대 15MB까지 올릴 수 있어요.\n빼고 올리면 받는 사람은 ${what} 플레이해요 (맵·음원·다른 그림은 그대로).`,
+        '빼고 올리기',
+      );
+      if (!skip) return null;
+      files = files.filter((f) => f.data.length <= MAX_FILE_BYTES);
+    }
     const up: LevelPackage = shrunk.rename ? { ...pkg, level: { ...level, settings: { ...level.settings, songFile: shrunk.rename } } } : pkg;
     const m = modal('올리는 중');
     const bar = h('div', { class: 'progress' }, h('div', { class: 'progress-fill' }));

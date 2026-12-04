@@ -170,6 +170,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #140 15MB 넘는 파일(대개 배경 동영상)은 올릴 때 '빼고 올리기'를 묻고 빼서 올림 (사용자 캡처: mp4 89.7MB, 선택 1번). 한도(파일 15MB)는 그대로 — Firestore 무료 요금제 전체 1GB·전송 월 10GB라서. 받는 사람은 동영상 없이 플레이. 에뮬레이터: 가짜 20MB bg.mp4를 넣은 Mad Piano Party로 질문·영구 추가·새로고침 뒤 고정 표시 확인.
 - #139 ① 난이도를 원작 커뮤니티 **PGU 체계**로 (사용자 요청): `LevelMeta.pgu` 1~60 = P1~P20·G1~G20·U1~U20 (`src/core/pgu.ts` `pguLabel`·`pguFromLabel`·`pguColor` — P 하늘색·G 금색·U 붉은 보라), 레벨 선택·온라인 목록은 `pguBadge`, 에디터 '난이도 (PGU)' 고르기(미정·P1~U20), 온라인 문서 `pgu`. 예전 별점 `difficulty`(1~10)는 PGU로 옮길 근거가 없어 남겨만 두고 화면엔 '난이도 미정'. 원작 .adofai의 difficulty(1~10)도 PGU가 아니라 미정 ② **기록 모드** (사용자: 기록할 때 체크포인트를 쓰지 않게): 레벨 선택 '기록 모드' 체크(localStorage `orbit.recordMode`) → `GameOptions.recordMode`면 실패 시 체크포인트 대신 처음부터, 플레이 화면 배지 '기록 모드 (체크포인트 없음)'. 테스트 2개(`tests/pgu.test.ts`).
 - #138 영구 추가·온라인 올리기 '권한이 없습니다' (사용자 캡처, 729타일 레벨): `firestore.rules`가 레벨 하나에 파일 8개까지만 받아 그림이 많은 원작 맵은 거절됐다 → 200개(`MAX_FILES`). 레벨 데이터가 850KB 넘으면 조각 파일 `__level.orbit.json`으로 올리고 문서엔 `levelInFiles: true`(받을 때·영구 목록에서 그 조각만 받아 읽음). 에뮬레이터: linear ring을 예전 규칙으로 영구 추가하면 같은 오류 재현, 새 규칙은 새로고침·다른 계정에서 '고정'으로 보임.
 - #137 App Check 제공업체를 Fraud Defense(reCAPTCHA Enterprise, `ReCaptchaEnterpriseProvider`)로 — 콘솔에서 reCAPTCHA 클래식이 지원 종료로 막혀 있었다. 같은 사이트 키(GCP 프로젝트 adofai에 만든 키)를 쓰고 비밀 키는 필요 없음.
