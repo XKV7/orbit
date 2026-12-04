@@ -146,6 +146,7 @@ export function validateLevel(raw: unknown): ValidateResult {
         if (!isNum(raw.meta.difficulty)) errors.push('meta.difficulty는 숫자여야 합니다.');
         else meta.difficulty = Math.max(1, Math.min(10, Math.round(raw.meta.difficulty)));
       }
+      if (isNum(raw.meta.pgu) && raw.meta.pgu >= 1 && raw.meta.pgu <= 60) meta.pgu = Math.round(raw.meta.pgu);
       if (raw.meta.previewStart !== undefined) {
         if (!isNum(raw.meta.previewStart) || raw.meta.previewStart < 0)
           errors.push('meta.previewStart는 0 이상의 숫자여야 합니다.');

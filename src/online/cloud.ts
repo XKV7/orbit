@@ -33,6 +33,8 @@ export interface CloudLevel {
   bpm: number;
   tiles: number;
   difficulty: number;
+  /** PGU 난이도 1~60 (0 = 미정) */
+  pgu: number;
   hasSong: boolean;
   bytes: number;
   createdAt: number;
@@ -244,6 +246,7 @@ export async function uploadLevel(pkg: LevelPackage, files: { name: string; data
     bpm: lv.settings.bpm,
     tiles: lv.path.length + 1,
     difficulty: lv.meta.difficulty,
+    pgu: lv.meta.pgu ?? 0,
     hasSong: files.some((f) => f.name === lv.settings.songFile),
     bytes: total,
     files: files.map((f) => ({ name: f.name, size: f.data.length, chunks: Math.max(1, Math.ceil(f.data.length / CHUNK_BYTES)) })),
@@ -285,6 +288,7 @@ export async function listLevels(max = 100): Promise<CloudLevel[]> {
       bpm: Number(x.bpm) || 0,
       tiles: Number(x.tiles) || 0,
       difficulty: Number(x.difficulty) || 1,
+      pgu: Number(x.pgu) || 0,
       hasSong: !!x.hasSong,
       bytes: Number(x.bytes) || 0,
       createdAt: x.createdAt?.toMillis?.() ?? 0,

@@ -82,6 +82,8 @@ export interface GameOptions {
   autoplay?: boolean;
   /** 무적 모드: 놓침·과부하·홀드·맵 규칙으로 실패하지 않고 끝까지 (횟수만 센다) */
   noFail?: boolean;
+  /** 기록 모드: 체크포인트를 쓰지 않는다 — 실패하면 처음(시작 타일)부터 (온라인 순위는 체크포인트 0회만) */
+  recordMode?: boolean;
   onClear: (r: GameResult) => void;
   onQuit: () => void;
 }
@@ -606,7 +608,7 @@ export class Game {
   /** 실패 후 재시작 (가장 최근 체크포인트). */
   restart(fromStart = false): void {
     this.eng.stop();
-    if (!fromStart && this.lastCheckpoint > this.startFloor) {
+    if (!fromStart && !this.opts.recordMode && this.lastCheckpoint > this.startFloor) {
       this.stats.truncateAfter(this.lastCheckpoint);
       this.stats.checkpointUses++;
       this.begin(this.lastCheckpoint, true);
