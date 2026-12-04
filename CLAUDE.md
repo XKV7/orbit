@@ -170,6 +170,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #138 영구 추가·온라인 올리기 '권한이 없습니다' (사용자 캡처, 729타일 레벨): `firestore.rules`가 레벨 하나에 파일 8개까지만 받아 그림이 많은 원작 맵은 거절됐다 → 200개(`MAX_FILES`). 레벨 데이터가 850KB 넘으면 조각 파일 `__level.orbit.json`으로 올리고 문서엔 `levelInFiles: true`(받을 때·영구 목록에서 그 조각만 받아 읽음). 에뮬레이터: linear ring을 예전 규칙으로 영구 추가하면 같은 오류 재현, 새 규칙은 새로고침·다른 계정에서 '고정'으로 보임.
 - #137 App Check 제공업체를 Fraud Defense(reCAPTCHA Enterprise, `ReCaptchaEnterpriseProvider`)로 — 콘솔에서 reCAPTCHA 클래식이 지원 종료로 막혀 있었다. 같은 사이트 키(GCP 프로젝트 adofai에 만든 키)를 쓰고 비밀 키는 필요 없음.
 - #136 App Check 사이트 키를 `.env.production`에 (`VITE_FIREBASE_APPCHECK_KEY`, reCAPTCHA v3, Firebase 프로젝트 'adofai'(=adofai-cb912)에서 만듦, 도메인 adofai-cb912.web.app·firebaseapp.com). 비밀 키는 사용자가 콘솔 App Check에 넣음. 콘솔 '적용(Enforce)'은 하루쯤 지표 본 뒤 사용자가 켜기로 함 — 켜기 전엔 막지 않는다.
 - #135 게임 밖에서의 접근 막기 (사용자: 외부 접근이 되나 → 둘 다 하자): ① `firestore.rules` 레벨·조각·영구 목록·순위 **읽기 = 로그인한 사람만** (예전엔 누구나 — `https://firestore.googleapis.com/v1/projects/adofai-cb912/databases/(default)/documents/levels`를 로그인 없이 받을 수 있었다). 화면: 영구 목록은 로그인 상태가 정해진 뒤(`authReady`) 로그인했을 때만 받고, 로그인하면 레벨 선택 화면이 다시 받음(`onProfile`), 비로그인이면 '로그인하면 영구 목록 레벨이 보여요' 안내, 온라인 레벨·순위 창은 먼저 로그인을 묻는다 ② App Check(reCAPTCHA v3) 코드: `.env.production`에 `VITE_FIREBASE_APPCHECK_KEY`(공개 사이트 키)가 있으면 `initializeAppCheck` — 사용자가 콘솔에서 키를 만들어 줘야 함, 콘솔에서 Firestore '적용(Enforce)'을 켜야 실제로 막힌다(켜기 전 몇 시간 지표 확인 권장). 에뮬레이터 시험: 로그인 읽기 허용·비로그인 레벨·조각·영구 목록·순위 거부.
