@@ -424,6 +424,12 @@ export class Game {
     console.info(`[ORBIT] 화면 효과 ${compiled}개 미리 준비 (${Math.round(performance.now() - t0)}ms)`);
   }
 
+  /** 설정 '보이는 범위' → 카메라 줌 배율 (125% = 0.8배) */
+  private get viewZoom(): number {
+    const r = settings.viewRange;
+    return Number.isFinite(r) && r >= 50 && r <= 400 ? 100 / r : 1;
+  }
+
   /** 불러오는 중에 나가면 시작하지 않는다 */
   private dead = false;
 
@@ -507,7 +513,7 @@ export class Game {
     const p = this.track.pos(floor);
     this.camPivot = { x: p.x, y: p.y };
     const c0 = cameraCenter(this.timeline.camera, { x: p.x, y: -p.y });
-    stage.camera.snap(c0.x, -c0.y, Math.abs(this.timeline.camera.zoom) || 1, this.timeline.camera.rotation + (this.timeline.camera.zoom < 0 ? 180 : 0));
+    stage.camera.snap(c0.x, -c0.y, (Math.abs(this.timeline.camera.zoom) || 1) * this.viewZoom, this.timeline.camera.rotation + (this.timeline.camera.zoom < 0 ? 180 : 0));
     this.state = 'playing';
   }
 
@@ -1062,7 +1068,7 @@ export class Game {
     const py0 = stage.camera.y;
     // 음수 줌(원작 화면 뒤집기) = 절댓값 배율 + 180° 회전
     const flip = cam.zoom < 0;
-    stage.camera.snap(cc.x, -cc.y, Math.abs(cam.zoom) || 1, (reduce ? 0 : cam.rotation) + (flip ? 180 : 0));
+    stage.camera.snap(cc.x, -cc.y, (Math.abs(cam.zoom) || 1) * this.viewZoom, (reduce ? 0 : cam.rotation) + (flip ? 180 : 0));
     const sc = stage.baseScale * stage.camera.zoom;
     const motion = dt > 0 ? { x: ((stage.camera.x - px0) * sc) / dt, y: ((stage.camera.y - py0) * sc) / dt } : { x: 0, y: 0 };
     stage.camera.shakeX = reduce ? 0 : tl.shakeX;
