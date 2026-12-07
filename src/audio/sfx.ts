@@ -16,8 +16,7 @@ export class Sfx {
     return this.noise;
   }
 
-  private tone(when: number, freq: number, dur: number, amp: number, type: OscillatorType, dest: AudioNode, freqEnd?: number) {
-    const ctx = this.eng.ctx;
+  private tone(when: number, freq: number, dur: number, amp: number, type: OscillatorType, dest: AudioNode, freqEnd?: number, ctx: BaseAudioContext = this.eng.ctx) {
     const t = Math.max(when, ctx.currentTime);
     const o = ctx.createOscillator();
     o.type = type;
@@ -33,8 +32,7 @@ export class Sfx {
   }
 
   /** 잡음 한 번 (필터 종류·주파수·길이·크기). */
-  private burst(t: number, dest: AudioNode, type: BiquadFilterType, freq: number, dur: number, amp: number, q = 1): void {
-    const ctx = this.eng.ctx;
+  private burst(t: number, dest: AudioNode, type: BiquadFilterType, freq: number, dur: number, amp: number, q = 1, ctx: BaseAudioContext = this.eng.ctx): void {
     const n = ctx.createBufferSource();
     n.buffer = this.noiseBuf();
     const f = ctx.createBiquadFilter();
@@ -50,10 +48,87 @@ export class Sfx {
     n.stop(s + dur + 0.02);
   }
 
+  /** 원작 타격음 이름 → 소리 묶음 */
+  private group(kind: string | null): string {
+    const k = (kind ?? '').toLowerCase();
+    if (!k) return 'default';
+    if (k.includes('kick')) return 'kick';
+    if (k.includes('shaker')) return 'shaker';
+    if (k.includes('hat')) return 'hat';
+    if (k.includes('snare')) return 'snare';
+    if (k.includes('clap')) return 'clap';
+    if (k.includes('sizzle')) return 'sizzle';
+    if (k.includes('chuck')) return 'chuck';
+    if (k.includes('hammer') || k.includes('bell') || k.includes('vehicle')) return 'bell';
+    if (k.includes('squareshot') || k.includes('square')) return 'square';
+    return 'default';
+  }
+
+  /** 소리 묶음 하나를 ctx의 시각 t에 합성한다 (실시간·미리 만들기 공용). */
+  private synth(ctx: BaseAudioContext, t: number, grp: string, dest: AudioNode): void {
+    const tone = (f: number, d: number, a: number, ty: OscillatorType, fe?: number, dt = 0) => this.tone(t + dt, f, d, a, ty, dest, fe, ctx);
+    const burst = (ty: BiquadFilterType, f: number, d: number, a: number, q = 1, dt = 0) => this.burst(t + dt, dest, ty, f, d, a, q, ctx);
+    switch (grp) {
+      case 'kick':
+        tone(160, 0.18, 0.7, 'sine', 45);
+        burst('lowpass', 3000, 0.02, 0.2);
+        return;
+      case 'hat':
+        burst('highpass', 7000, 0.045, 0.35);
+        return;
+      case 'shaker':
+        burst('highpass', 7000, 0.07, 0.35);
+        return;
+      case 'snare':
+        tone(220, 0.09, 0.35, 'triangle', 160);
+        burst('bandpass', 2500, 0.14, 0.5, 0.7);
+        return;
+      case 'clap':
+        for (const d of [0, 0.011, 0.022]) burst('bandpass', 1500, d === 0.022 ? 0.12 : 0.02, 0.5, 1.5, d);
+        return;
+      case 'sizzle':
+        burst('highpass', 5000, 0.3, 0.3);
+        return;
+      case 'chuck':
+        tone(300, 0.07, 0.5, 'square', 120);
+        burst('bandpass', 900, 0.05, 0.3, 2);
+        return;
+      case 'bell':
+        tone(1200, 0.12, 0.3, 'square', 1150);
+        tone(1810, 0.1, 0.18, 'square', 1790);
+        return;
+      case 'square':
+        tone(880, 0.06, 0.3, 'square', 440);
+        return;
+      default:
+        tone(1760, 0.06, 0.35, 'triangle', 880);
+        tone(440, 0.08, 0.25, 'sine', 220);
+        burst('highpass', 5000, 0.04, 0.18, 1);
+    }
+  }
+
+  /** 미리 만들어 둔 타격음 (묶음별 소리 파형) — 칠 때마다 발진기·필터를 새로 만들지 않는다 (빠른 맵에서 초당 수십 번) */
+  private readonly rendered = new Map<string, AudioBuffer | 'pending'>();
+  private prerender(grp: string): void {
+    if (this.rendered.has(grp) || typeof OfflineAudioContext === 'undefined') return;
+    this.rendered.set(grp, 'pending');
+    try {
+      const sr = this.eng.ctx.sampleRate;
+      const off = new OfflineAudioContext(1, Math.ceil(sr * 0.4), sr);
+      this.synth(off, 0, grp, off.destination);
+      off.startRendering().then(
+        (b) => this.rendered.set(grp, b),
+        () => this.rendered.delete(grp),
+      );
+    } catch {
+      this.rendered.delete(grp);
+    }
+  }
+
   /**
    * 타격음. when = ctx 시각 (생략 시 즉시). scheduled면 취소 가능한 버스로.
    * kind: 원작 타격음 이름 (Kick·Hat·Snare·Clap·Sizzle·Chuck·Hammer·Shaker …, 없으면 기본 소리), volume: 크기 배율.
-   * 원작 소리 파일은 쓰지 않고 비슷한 느낌으로 합성한다.
+   * 원작 소리 파일은 쓰지 않고 비슷한 느낌으로 합성한다 (처음 한 번 파형으로 만들어 두고 재생).
    */
   hit(when?: number, scheduled = false, kind: string | null = null, volume = 1): void {
     const ctx = this.eng.ctx;
@@ -65,60 +140,17 @@ export class Sfx {
       g.connect(dest);
       dest = g;
     }
-    const k = (kind ?? '').toLowerCase();
-    if (k) {
-      if (k.includes('kick')) {
-        this.tone(t, 160, 0.18, 0.7, 'sine', dest, 45);
-        this.burst(t, dest, 'lowpass', 3000, 0.02, 0.2);
-        return;
-      }
-      if (k.includes('hat') || k.includes('shaker')) {
-        this.burst(t, dest, 'highpass', 7000, k.includes('shaker') ? 0.07 : 0.045, 0.35);
-        return;
-      }
-      if (k.includes('snare')) {
-        this.tone(t, 220, 0.09, 0.35, 'triangle', dest, 160);
-        this.burst(t, dest, 'bandpass', 2500, 0.14, 0.5, 0.7);
-        return;
-      }
-      if (k.includes('clap')) {
-        for (const d of [0, 0.011, 0.022]) this.burst(t + d, dest, 'bandpass', 1500, d === 0.022 ? 0.12 : 0.02, 0.5, 1.5);
-        return;
-      }
-      if (k.includes('sizzle')) {
-        this.burst(t, dest, 'highpass', 5000, 0.3, 0.3);
-        return;
-      }
-      if (k.includes('chuck')) {
-        this.tone(t, 300, 0.07, 0.5, 'square', dest, 120);
-        this.burst(t, dest, 'bandpass', 900, 0.05, 0.3, 2);
-        return;
-      }
-      if (k.includes('hammer') || k.includes('bell') || k.includes('vehicle')) {
-        this.tone(t, 1200, 0.12, 0.3, 'square', dest, 1150);
-        this.tone(t, 1810, 0.1, 0.18, 'square', dest, 1790);
-        return;
-      }
-      if (k.includes('squareshot') || k.includes('square')) {
-        this.tone(t, 880, 0.06, 0.3, 'square', dest, 440);
-        return;
-      }
-      // 그 밖의 이름은 기본 소리
+    const grp = this.group(kind);
+    const buf = this.rendered.get(grp);
+    if (buf && buf !== 'pending') {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(dest);
+      src.start(Math.max(t, ctx.currentTime));
+      return;
     }
-    this.tone(t, 1760, 0.06, 0.35, 'triangle', dest, 880);
-    this.tone(t, 440, 0.08, 0.25, 'sine', dest, 220);
-    const n = ctx.createBufferSource();
-    n.buffer = this.noiseBuf();
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 5000;
-    const g = ctx.createGain();
-    const s = Math.max(t, ctx.currentTime);
-    g.gain.setValueAtTime(0.18, s);
-    g.gain.exponentialRampToValueAtTime(0.0001, s + 0.04);
-    n.connect(hp).connect(g).connect(dest);
-    n.start(s);
-    n.stop(s + 0.05);
+    this.prerender(grp);
+    this.synth(ctx, t, grp, dest);
   }
 
   /** 카운트다운 틱. */

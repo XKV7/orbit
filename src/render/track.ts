@@ -286,10 +286,16 @@ export class TrackView {
       const over = alpha > 1 ? alpha : 1;
       nowVisible.add(i);
       let o = this.objs[i] ?? this.make(i);
-      // 모양이 바뀌었으면 다시 만든다 (RecolorTrack style)
+      // 모양이 바뀌었으면 (RecolorTrack style): standard·neon·basic·neonlight는 모양이 같고 색만 다르므로 그대로 두고,
+      // orbit(띠 모양)과 오갈 때만 다시 만든다. 예전엔 매번 지우고 새로 만들어, 스타일을 자주 바꾸는 맵
+      // (QuomodocunquizE)에서 프레임마다 타일 수십 개를 다시 만들었다
       if (tl && o.style !== tl.tileStyle[i]) {
-        this.dispose(o);
-        o = this.make(i);
+        const ns = tl.tileStyle[i];
+        if (o.style !== 0 && ns !== 0 && o.inner) o.style = ns;
+        else {
+          this.dispose(o);
+          o = this.make(i);
+        }
       }
       this.setVisible(o, true, !!u.showBeats);
       o.root.position.set(x + (anim ? anim.dx : 0), y - (anim ? anim.dy : 0));
