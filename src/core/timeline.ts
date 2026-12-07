@@ -106,6 +106,10 @@ interface ActiveAnim {
   apply: (p: number) => void;
   /** 같은 채널의 새 이벤트가 오면 이전 것은 멈춘다 (원작: 새 카메라 이동이 이전 이동을 대체). */
   chan?: string;
+  /** 끝났음 (advance에서 지운다) */
+  done?: boolean;
+  /** 마지막으로 적용한 곡 시각 (같은 시각에 다시 적용하지 않는다) */
+  at?: number;
 }
 
 /**
@@ -509,14 +513,28 @@ export class VisualTimeline {
     return out;
   }
 
+  /**
+   * 진행 중인 애니메이션을 시각 t로. 같은 시각에 이벤트가 여러 개 시작하면(한 타일에 이벤트 수백 개인 맵)
+   * 예전엔 이벤트마다 모든 애니메이션을 다시 계산했다 — 이미 그 시각으로 적용한 것은 건너뛴다
+   * (그 시각 값은 이미 들어가 있고, 새로 시작한 것만 순서대로 적용되므로 결과가 같다).
+   */
   private advance(t: number): void {
-    if (this.active.length === 0) return;
-    this.active = this.active.filter((a) => {
+    const act = this.active;
+    if (act.length === 0) return;
+    let ended = false;
+    for (let i = 0; i < act.length; i++) {
+      const a = act[i];
+      if (a.at === t) continue;
+      a.at = t;
       const p = a.ev.duration > 0 ? (t - a.ev.time) / a.ev.duration : 1;
       const c = p < 0 ? 0 : p > 1 ? 1 : p;
       a.apply(c);
-      return c < 1;
-    });
+      if (c >= 1) {
+        a.done = true;
+        ended = true;
+      }
+    }
+    if (ended) this.active = act.filter((a) => !a.done);
     this.version++;
   }
 
@@ -559,7 +577,14 @@ export class VisualTimeline {
           // 그 타일의 지금 위치 (트랙 위치 이동 포함)
           const idx = Math.max(0, Math.min(n - 1, a.tile ?? a.floor));
           const ti = this.chart.tiles[idx];
-          anchor = { kind: 'fixed', x: ti.x + this.tileOffX[idx], y: ti.y + this.tileOffY[idx] };
+          const tx = ti.x + this.tileOffX[idx];
+          const ty = ti.y + this.tileOffY[idx];
+          // 한 축만 정한 이벤트(position의 다른 칸이 빈칸)는 그 축의 기준만 이 타일로 옮긴다 — 빈 축은 기준도 그대로라
+          // 진행 중인 그 축 이동이 이전 기준에서 계속된다. QuomodocunquizE 856번 타일 기준 세로 78칸(192박) 이동 중에
+          // 966번의 가로만 바꾸는 이벤트가 세로 기준까지 966번으로 옮겨, 0:46쯤 카메라가 길에서 약 30칸 벗어나 타일이 안 보였다
+          const old = from.anchor;
+          if (a.offset && old.kind === 'fixed' && setsX !== setsY) anchor = { kind: 'fixed', x: setsX ? tx : old.x, y: setsY ? ty : old.y };
+          else anchor = { kind: 'fixed', x: tx, y: ty };
         } else if (rel === 'last' && this.playerPos) {
           // 직전 카메라 위치에 고정: 기준을 그 자리로 옮기고 오프셋은 0에서 시작
           const c = this.currentCenter()!;

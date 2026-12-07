@@ -22,6 +22,13 @@ import { settings } from './settings';
 
 export type GameState = 'loading' | 'playing' | 'paused' | 'failed' | 'cleared';
 
+/** 시험용: 구간별 계산 시간 누적 (window.__orbitProf = {} 이면 timeline·deco·track·mask·fx·hud ms를 더한다) */
+function prof(k: string, t0: number): void {
+  const w = window as unknown as { __orbitProf?: Record<string, number> };
+  if (!w.__orbitProf) return;
+  w.__orbitProf[k] = (w.__orbitProf[k] ?? 0) + performance.now() - t0;
+}
+
 export interface GameResult {
   accuracy: number;
   /** 절대정확도 (원작 X-Accuracy) */
@@ -1014,7 +1021,7 @@ export class Game {
     const fpsQ = this.timeline.fps;
     if (fpsQ > 0 && !settings.reduceEffects) tr = Math.floor(tr * fpsQ) / fpsQ;
     (window as unknown as { __orbitSongTime?: number }).__orbitSongTime = tr; // 자동 시험용 (화면 비교)
-    this.timeline.update(tr);
+{ const _t = performance.now(); this.timeline.update(tr); prof('timeline', _t); }
     // 과부하 게이지 회복: 지나간 박 수만큼 (원작: 그 타일 BPM 기준)
     if (this.state === 'playing' && tr > this.overloadT) this.overload.recover(((tr - this.overloadT) * ch.tiles[Math.min(this.cur, ch.finish)].bpm) / 60);
     this.overloadT = tr;
@@ -1084,11 +1091,12 @@ export class Game {
     // 행성 기준 장식 (원작 RedPlanet·BluePlanet): A = 빨강(첫째), B = 파랑(둘째)
     this.deco.planetPos[0] = { x: this.planets.a.x, y: this.planets.a.y };
     this.deco.planetPos[1] = { x: this.planets.b.x, y: this.planets.b.y };
-    this.deco.update(stage.camera.x, stage.camera.y, stage.camera.rotation, tr, stage.camera.zoom, stage.baseScale * stage.camera.zoom * stage.app.renderer.resolution);
+{ const _t = performance.now(); this.deco.update(stage.camera.x, stage.camera.y, stage.camera.rotation, tr, stage.camera.zoom, stage.baseScale * stage.camera.zoom * stage.app.renderer.resolution); prof('deco', _t); }
     this.screenFx.screenH = stage.height;
     // 흐림·빛 번짐 계산 해상도 (자동 화질) — 바탕은 늘 화면 해상도
     this.screenFx.soft = stage.softScale;
     if (this.backFx) this.backFx.soft = stage.softScale;
+    const _tf = performance.now();
     const glowFs = this.screenFx.worldFilters(tl.bloom, lite, this.chart.level.settings.glow ?? 1);
     const wideGlow = this.screenFx.bloomWide(tl.bloom);
     const worldFs = wideGlow ? [] : glowFs;
@@ -1097,6 +1105,7 @@ export class Game {
     const screenFs = this.screenFx.filters(tl.filters, tl.bloom, tr, lite, motion, { tile: tl.screenTile, scroll });
     if (wideGlow) screenFs.push(...glowFs);
     stage.setScreenFilters(screenFs);
+    prof('fx', _tf);
     let backN = 0;
     if (this.backFx) {
       const bm = new Map<string, FilterState>();
@@ -1108,6 +1117,8 @@ export class Game {
     // 자동 시험용: 이번 프레임에 걸린 필터·보이는 장식 수 (성능 비교)
     const vis = (c: { children: { visible: boolean }[] }) => c.children.reduce((n, ch) => n + (ch.visible ? 1 : 0), 0);
     (window as unknown as { __orbitStage?: unknown }).__orbitStage = stage;
+    (window as unknown as { __orbitTl?: unknown }).__orbitTl = this.timeline;
+    (window as unknown as { __orbitCur?: unknown }).__orbitCur = this.cur;
     (window as unknown as { __orbitStats?: unknown }).__orbitStats = {
       screen: screenFs.map((f) => f.constructor.name),
       world: worldFs.length,
@@ -1133,7 +1144,7 @@ export class Game {
     const phase = beatPhaseAt(ch, tr);
     const frac = phase - Math.floor(phase);
     const pulse = settings.beatPulse && !reduce && this.state === 'playing' ? Math.exp(-frac * 6) : 0;
-    this.track.update({ passed: vcur, pulse, now, view: stage.viewRect(), time: tr });
+{ const _t = performance.now(); this.track.update({ passed: vcur, pulse, now, view: stage.viewRect(), time: tr }); prof('track', _t); }
     this.track.uprightTexts((stage.camera.rotation * Math.PI) / 180);
     this.fx.rotation = (stage.camera.rotation * Math.PI) / 180;
     this.fx.update(now);
@@ -1141,9 +1152,10 @@ export class Game {
     stage.frame(tl.flashColor, reduce ? 0 : tl.flashAlpha, tl.bgFlashColor, tl.bgFlashAlpha);
     // 가림막 장식 → 가림막 그림 (카메라 변환이 정해진 뒤)
     stage.world.updateLocalTransform();
-    this.deco.renderMask(stage.app.renderer, stage.world.localTransform, stage.width, stage.height);
+{ const _t = performance.now(); this.deco.renderMask(stage.app.renderer, stage.world.localTransform, stage.width, stage.height); prof('mask', _t); }
 
     // HUD
+    const _th = performance.now();
     hud.setProgress(ch.finish > 0 ? this.cur / ch.finish : 1);
     hud.setAccuracy(this.stats.accuracy(), this.stats.xAccuracy());
     // 진행 정보 오버레이 (0.1초마다면 충분)
@@ -1165,6 +1177,7 @@ export class Game {
     const beat = 60 / ch.tiles[Math.max(0, this.beginFloor - 1)].bpm;
     const left = (target.time - tr) / beat;
     hud.setCountdown(this.state === 'playing' && left > 0 && left <= 3 ? String(Math.ceil(left)) : null);
+    prof('hud', _th);
 
     if (this.state === 'cleared' && now - this.clearAt > 1500) {
       this.state = 'loading';
