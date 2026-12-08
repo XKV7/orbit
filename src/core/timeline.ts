@@ -583,7 +583,7 @@ export class VisualTimeline {
           // 진행 중인 그 축 이동이 이전 기준에서 계속된다. QuomodocunquizE 856번 타일 기준 세로 78칸(192박) 이동 중에
           // 966번의 가로만 바꾸는 이벤트가 세로 기준까지 966번으로 옮겨, 0:46쯤 카메라가 길에서 약 30칸 벗어나 타일이 안 보였다
           const old = from.anchor;
-          if (a.offset && old.kind === 'fixed' && setsX !== setsY) anchor = { kind: 'fixed', x: setsX ? tx : old.x, y: setsY ? ty : old.y };
+          if (a.offset && old.kind === 'fixed' && !(setsX && setsY)) anchor = { kind: 'fixed', x: setsX ? tx : old.x, y: setsY ? ty : old.y };
           else anchor = { kind: 'fixed', x: tx, y: ty };
         } else if (rel === 'last' && this.playerPos) {
           // 직전 카메라 위치에 고정: 기준을 그 자리로 옮기고 오프셋은 0에서 시작

@@ -254,3 +254,27 @@ describe('가림막 깊이 범위 (원작 useMaskingDepth)', () => {
     expect(by('logo').mask).toBe('inside');
   });
 });
+
+describe('MoveCamera 위치 두 칸 다 빈칸', () => {
+  it('기준을 적었어도 위치·진행 중 이동을 되돌리지 않는다 (Skyscape)', async () => {
+    const { convertAdofai } = await import('../src/levels/adofai');
+    const { compileChart } = await import('../src/core/chart');
+    const { VisualTimeline } = await import('../src/core/timeline');
+    const lv = {
+      angleData: Array(40).fill(0),
+      settings: { bpm: 120, relativeTo: 'Player', zoom: 100 },
+      actions: [
+        { floor: 2, eventType: 'MoveCamera', duration: 0, relativeTo: 'Tile', position: [0, 0] },
+        { floor: 2, eventType: 'MoveCamera', duration: 8, relativeTo: 'Tile', position: [null, 10] },
+        { floor: 3, eventType: 'MoveCamera', duration: 1, relativeTo: 'Tile', position: [null, null], rotation: 5 },
+      ],
+      decorations: [],
+    };
+    const r = convertAdofai(JSON.stringify(lv));
+    const ch = compileChart(r.level);
+    const tl = new VisualTimeline(ch);
+    tl.update(ch.tiles[2].time + 60 / 120 * 8 + 0.01);
+    expect(tl.camera.oy).toBeCloseTo(1000, 0);
+    expect(tl.camera.rotation).toBeCloseTo(5, 3);
+  });
+});

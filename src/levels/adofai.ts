@@ -958,6 +958,10 @@ export function convertAdofai(text: string): AdofaiResult {
         if (Array.isArray(e.position) && e.position.some((v) => v !== null && v !== undefined)) {
           const ax = (v: unknown) => (v === null || v === undefined ? null : num(v, 0) * TILE_LEN);
           cam.offset = [ax(e.position[0]), ax(e.position[1])];
+        } else if (Array.isArray(e.position) && e.relativeTo !== undefined && e.relativeTo !== null) {
+          // 기준은 적었지만 위치는 두 칸 다 빈칸 (회전·줌만 바꾸는 이벤트): 위치는 그대로 — 예전엔 '위치 0, 0'으로 되돌려
+          // 진행 중인 카메라 이동이 끊겼다 (Skyscape 0:26~0:42 타일·행성이 화면 위로 빠져나감)
+          cam.offset = [null, null];
         }
         const ease = mapEase(e.ease);
         if (ease) cam.ease = ease;
