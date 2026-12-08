@@ -304,11 +304,10 @@ export class PlayScreen implements Screen, GameHud {
       return;
     }
     const ranked = !r.autoplay && !r.noFail && r.speed === 1;
-    const newBest = ranked && submitBest(this.pkg.id, r.accuracy, settings.difficulty);
-    // 로그인했고 순위가 있는 레벨이면 온라인 기록도 (더 높을 때만)
-    // 온라인 순위는 체크포인트를 한 번도 안 쓴 클리어만 (모든 맵)
-    const key = ranked && r.checkpointUses === 0 ? rankKey(this.pkg) : null;
-    if (key && currentProfile()) void submitScore(key, r.accuracy, settings.difficulty).catch((e) => console.warn('[ORBIT] 기록 올리기 실패', e));
+    const newBest = ranked && submitBest(this.pkg.id, r.accuracy, settings.difficulty, r.checkpointUses);
+    // 로그인했고 순위가 있는 레벨이면 온라인 기록도 (체크포인트 적은 순 → 정확도 순으로 나을 때만)
+    const key = ranked ? rankKey(this.pkg) : null;
+    if (key && currentProfile()) void submitScore(key, r.accuracy, settings.difficulty, r.checkpointUses).catch((e) => console.warn('[ORBIT] 기록 올리기 실패', e));
     void show(new ResultScreen(this.pkg, r, newBest, this.opts));
   }
 }
@@ -371,7 +370,7 @@ export class ResultScreen implements Screen {
                   ]
                 : []),
               h('tr', null, h('td', null, '최대 연속 완벽'), h('td', null, String(r.maxStreak))),
-              h('tr', null, h('td', null, '체크포인트 사용'), h('td', null, r.checkpointUses > 0 ? `${r.checkpointUses} (온라인 순위에 안 올라감)` : '0')),
+              h('tr', null, h('td', null, '체크포인트 사용'), h('td', null, r.checkpointUses > 0 ? `${r.checkpointUses} (기록에 괄호로 표시 — 적게 쓴 기록이 위)` : '0')),
               h('tr', null, h('td', null, '판정 난이도'), h('td', null, { lenient: '느슨함', normal: '보통', strict: '엄격' }[settings.difficulty])),
             ),
             offsetSuggestion(r.offsetHint),
