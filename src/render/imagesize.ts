@@ -53,3 +53,39 @@ export function imageSize(b: Uint8Array): { w: number; h: number } | null {
   }
   return null;
 }
+
+/**
+ * JPEG EXIF 회전 값 (1~8, 없으면 1). 5~8이면 화면에선 가로·세로가 바뀐다 — 머리말 크기(imageSize)는 회전 전 크기라서
+ * 크기를 정해 해독할 때(createImageBitmap resize) 이걸 보고 맞춘다 (폰 사진).
+ */
+export function jpegOrientation(b: Uint8Array): number {
+  if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return 1;
+  let i = 2;
+  while (i + 4 <= b.length) {
+    if (b[i] !== 0xff) return 1;
+    const m = b[i + 1];
+    if (m === 0xda || m === 0xd9) return 1; // 그림 데이터 시작 — EXIF 없음
+    const len = (b[i + 2] << 8) | b[i + 3];
+    if (m === 0xe1 && b[i + 4] === 0x45 && b[i + 5] === 0x78 && b[i + 6] === 0x69 && b[i + 7] === 0x66) {
+      const t = i + 10; // TIFF 머리
+      if (t + 8 > b.length) return 1;
+      const le = b[t] === 0x49;
+      const u16 = (o: number) => (le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1]);
+      const u32 = (o: number) => (le ? (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16)) + b[o + 3] * 0x1000000 : b[o] * 0x1000000 + ((b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]));
+      const ifd = t + u32(t + 4);
+      if (ifd + 2 > b.length) return 1;
+      const n = u16(ifd);
+      for (let k = 0; k < n; k++) {
+        const e = ifd + 2 + k * 12;
+        if (e + 10 > b.length) return 1;
+        if (u16(e) === 0x0112) {
+          const v = u16(e + 8);
+          return v >= 1 && v <= 8 ? v : 1;
+        }
+      }
+      return 1;
+    }
+    i += 2 + len;
+  }
+  return 1;
+}

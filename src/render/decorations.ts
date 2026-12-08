@@ -6,6 +6,7 @@ import { degToRad, TILE_LEN } from '../core/math';
 import type { DecoState, VisualTimeline } from '../core/timeline';
 import type { ParticleDef } from '../core/types';
 import { lowGpuRecently } from './gpu';
+import { jpegOrientation } from './imagesize';
 import { blockContexts, iconContext, PLANET_R, type IconKind } from './shapes';
 
 /** 원작 장식 이미지 1px의 월드 크기 (원작: 100px = 1 유닛, 타일 간격 = 1.5 유닛). */
@@ -65,6 +66,34 @@ interface MaskSet {
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
+
+/**
+ * 줄여 올린 그림의 원본(해독한 큰 그림)을 바로 놓는다. 놓지 않으면 가비지 컬렉션 전까지 원본 크기 그대로 메모리에 남아
+ * (JS 힙으로 안 잡혀 GC가 서두르지도 않음) 폰 사진 같은 큰 그림이 많은 맵에서 '플레이 준비' 중 탭이 꺼졌다 (Skyscape).
+ */
+async function scaledBitmap(url: string, w: number, h: number, k: number): Promise<{ bmp: ImageBitmap; w: number; h: number } | null> {
+  if (typeof createImageBitmap !== 'function' || typeof fetch !== 'function') return null;
+  try {
+    const blob = await (await fetch(url)).blob();
+    // 폰 사진은 EXIF로 90° 돌려 보이는 것이 많다 (머리말 크기는 돌리기 전) — 그림 요소와 같은 방향·비율로
+    if (jpegOrientation(new Uint8Array(await blob.slice(0, 131072).arrayBuffer())) >= 5) [w, h] = [h, w];
+    const bmp = await createImageBitmap(blob, {
+      resizeWidth: Math.max(1, Math.round(w * k)),
+      resizeHeight: Math.max(1, Math.round(h * k)),
+      resizeQuality: 'high',
+    });
+    return { bmp, w, h };
+  } catch {
+    return null; // 예전 방식(그림 요소)으로
+  }
+}
+
+function releaseImage(img: HTMLImageElement, t: Texture): void {
+  if (t.source.resource === img) return;
+  img.onload = null;
+  img.onerror = null;
+  img.removeAttribute('src');
+}
 
 /** 그림을 미리 해독 (decode가 없거나 실패하면 load 이벤트로) */
 function decoded(img: HTMLImageElement): Promise<void> {
@@ -163,7 +192,7 @@ export class DecorationView {
   /** 더 큰 해상도로 다시 올리는 중인 그림 */
   private readonly upgrading = new Set<string>();
   /** 해독이 끝나 올릴 차례를 기다리는 큰 그림 — 한 프레임에 여러 장을 올리면(줄이기 + GPU 올리기) 태블릿에서 순간 멈췄다 */
-  private readonly upgradeReady: { name: string; img: HTMLImageElement; goal: number }[] = [];
+  private readonly upgradeReady: { name: string; img: HTMLImageElement | ImageBitmap; goal: number; orig?: { w: number; h: number } }[] = [];
   private lastUploadAt = -1e9;
   /** 키울 자리가 없어 미룬 그림 → 그때 시각 */
   private readonly upgradeHold = new Map<string, number>();
@@ -437,18 +466,32 @@ export class DecorationView {
           onProgress?.(++done, total);
           continue;
         }
-        const img = new Image();
-        img.src = urls.get(name)!;
         try {
-          await decoded(img);
-          if (this.destroyed) return;
+          // 줄여 올릴 그림은 처음부터 줄인 크기로 해독 — 원본(폰 사진 4000×3000 = 48MB)으로 풀면
+          // 몇 장만으로 메모리가 수백 MB 튀어 '플레이 준비' 중 탭이 꺼졌다 (Skyscape: 사진 많은 맵)
+          const sz = sizes.get(name);
+          const side = sz ? Math.max(sz.w, sz.h) : 0;
+          const small = sz && !this.nearest.has(name) && side > cap * 1.05 ? await scaledBitmap(urls.get(name)!, sz.w, sz.h, cap / side) : null;
+          if (this.destroyed) {
+            small?.bmp.close();
+            return;
+          }
+          let img: HTMLImageElement | null = null;
+          if (!small) {
+            img = new Image();
+            img.src = urls.get(name)!;
+            await decoded(img);
+            if (this.destroyed) return;
+          }
           if (!this.tex.has(name)) {
-            const t = this.build(name, img, 0, 0, cap);
+            const t = small ? this.build(name, small.bmp, 0, 0, cap, false, small) : this.build(name, img!, 0, 0, cap);
             this.tex.set(name, t);
             this.base.set(name, t);
             this.stats.loaded++;
             this.upload(t);
+            if (img) releaseImage(img, t);
           }
+          small?.bmp.close();
         } catch {
           this.markFailed(name);
         }
@@ -490,6 +533,7 @@ export class DecorationView {
       const ok = () => {
         if (this.destroyed || this.tex.get(name) !== 'loading') return done();
         const t = this.build(name, img);
+        releaseImage(img, t);
         this.tex.set(name, t);
         this.stats.loaded++;
         done();
@@ -508,9 +552,18 @@ export class DecorationView {
    * 해독한 그림을 GPU에 올린다. 화면에서 실제로 보이는 크기(needSide)만큼만 — 5000px 그림도 화면에 1500px로 보이면
    * 그 해상도면 원본과 똑같이 보인다. 그래픽 메모리 예산을 넘으면 안 보이는 그림부터 내리고, 그래도 모자라면 줄인다.
    */
-  private build(name: string, img: HTMLImageElement, minSide = 0, replacing = 0, maxSide = Infinity, noMip = false): Texture {
-    const w = img.naturalWidth;
-    const h = img.naturalHeight;
+  private build(
+    name: string,
+    img: HTMLImageElement | ImageBitmap,
+    minSide = 0,
+    replacing = 0,
+    maxSide = Infinity,
+    noMip = false,
+    orig?: { w: number; h: number },
+  ): Texture {
+    // orig: 줄여 해독한 그림(ImageBitmap)이면 원본 크기 (그리는 크기·다시 올리기 기준)
+    const w = orig?.w ?? (img instanceof HTMLImageElement ? img.naturalWidth : img.width);
+    const h = orig?.h ?? (img instanceof HTMLImageElement ? img.naturalHeight : img.height);
     const side = Math.max(w, h, 1);
     this.nativeSide.set(name, side);
     const need = this.needSide.get(name);
@@ -529,7 +582,7 @@ export class DecorationView {
       k = Math.max(minK, k * Math.sqrt(Math.max(0, room) / want));
     }
     let t: Texture;
-    if (k < 0.999) {
+    if (k < 0.999 || !(img instanceof HTMLImageElement)) {
       // 줄여서 올리고, 그리는 크기는 원래대로
       const cv = document.createElement('canvas');
       cv.width = Math.max(1, Math.round(w * k));
@@ -565,16 +618,18 @@ export class DecorationView {
   private upgrade(now: number): void {
     // 해독이 끝난 큰 그림은 0.15초에 한 장씩만 올린다 (여러 장이 한 프레임에 몰리면 끊긴다)
     if (this.upgradeReady.length && now - this.lastUploadAt >= 150) {
-      const { name, img, goal } = this.upgradeReady.shift()!;
+      const { name, img, goal, orig } = this.upgradeReady.shift()!;
       this.upgrading.delete(name);
       this.lastUploadAt = now;
       const old = this.tex.get(name);
       if (old && old !== 'loading') {
         const keep = this.base.get(name) === old;
-        const t = this.build(name, img, goal, keep ? 0 : (this.texBytes.get(old) ?? 0), Infinity, true);
+        const t = this.build(name, img, goal, keep ? 0 : (this.texBytes.get(old) ?? 0), Infinity, true, orig);
         this.upload(t);
+        if (img instanceof HTMLImageElement) releaseImage(img, t);
         this.swap(name, old, t);
       }
+      if (!(img instanceof HTMLImageElement)) img.close();
     }
     if (now - this.lastUpgrade < 120) return;
     this.lastUpgrade = now;
@@ -627,15 +682,28 @@ export class DecorationView {
         continue;
       }
       this.upgrading.add(name);
-      const img = new Image();
-      img.src = url;
-      decoded(img).then(
-        () => {
-          if (this.destroyed) return;
-          this.upgradeReady.push({ name, img, goal });
-        },
-        () => this.upgrading.delete(name),
-      );
+      // 원본보다 작게 올릴 거면 그 크기로 바로 해독 (원본 크기 해독은 폰 사진 한 장에 수십 MB)
+      const sz = this.sizeOf(name);
+      const side = sz ? Math.max(sz.w, sz.h) : 0;
+      const kk = side ? Math.min(1, MAX_TEX / side, (goal * 1.1) / side) : 1;
+      const viaImage = () => {
+        const img = new Image();
+        img.src = url;
+        decoded(img).then(
+          () => {
+            if (this.destroyed) return;
+            this.upgradeReady.push({ name, img, goal });
+          },
+          () => this.upgrading.delete(name),
+        );
+      };
+      if (sz && kk < 0.95 && !this.nearest.has(name)) {
+        void scaledBitmap(url, sz.w, sz.h, kk).then((r) => {
+          if (!r) return viaImage();
+          if (this.destroyed) return r.bmp.close();
+          this.upgradeReady.push({ name, img: r.bmp, goal, orig: r });
+        });
+      } else viaImage();
     }
   }
 
@@ -1099,6 +1167,8 @@ export class DecorationView {
 
   destroy(): void {
     this.destroyed = true;
+    for (const u of this.upgradeReady) if (!(u.img instanceof HTMLImageElement)) u.img.close();
+    this.upgradeReady.length = 0;
     for (const list of this.cells.values()) for (const t of list) t.destroy();
     this.maskLayer.destroy({ children: true });
     for (const ms of this.maskSets.values()) {
