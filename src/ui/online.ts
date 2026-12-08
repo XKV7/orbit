@@ -1,3 +1,4 @@
+import { formatRecord } from '../core/record';
 import { JUDGE_NAME } from '../game/settings';
 import type { JudgeDifficulty } from '../core/judge';
 import { findSong, loadPackageAudio, type LevelPackage } from '../levels/package';
@@ -438,10 +439,10 @@ export async function openRanking(pkg: LevelPackage): Promise<void> {
   try {
     const rows = await topScores(key);
     m.body.innerHTML = '';
-    if (!rows.length) m.body.append(h('p', null, '아직 기록이 없습니다. 로그인하고 체크포인트 없이 클리어하면 첫 기록이 됩니다 (자동 플레이·무적 모드·연습 속도 제외).'));
+    if (!rows.length) m.body.append(h('p', null, '아직 기록이 없습니다. 로그인하고 클리어하면 첫 기록이 됩니다 (자동 플레이·무적 모드·연습 속도 제외). 체크포인트를 쓴 기록은 괄호에 횟수가 붙고, 적게 쓴 기록이 위예요.'));
     const me = currentProfile();
     const table = h('table', { class: 'rank' });
-    rows.forEach((r, i) => table.append(h('tr', { class: me && r.uid === me.uid ? 'me' : '' }, h('td', null, String(i + 1)), h('td', null, r.name), h('td', null, `${r.acc.toFixed(2)}%`), h('td', { class: 'dim' }, JUDGE_NAME[r.diff as JudgeDifficulty] ?? '—'))));
+    rows.forEach((r, i) => table.append(h('tr', { class: me && r.uid === me.uid ? 'me' : '' }, h('td', null, String(i + 1)), h('td', null, r.name), h('td', null, formatRecord(r)), h('td', { class: 'dim' }, JUDGE_NAME[r.diff as JudgeDifficulty] ?? '—'))));
     if (rows.length) m.body.append(table);
     if (!me) m.body.append(h('p', null, '로그인하면 내 기록도 올라갑니다.'));
   } catch (e) {

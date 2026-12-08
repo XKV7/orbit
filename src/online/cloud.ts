@@ -1,3 +1,4 @@
+import { betterRecord, compareRecords } from '../core/record';
 import type { FirebaseApp } from 'firebase/app';
 import type { Auth, User } from 'firebase/auth';
 import type { Firestore } from 'firebase/firestore';
@@ -44,6 +45,8 @@ export interface ScoreRow {
   uid: string;
   name: string;
   acc: number;
+  /** 체크포인트 사용 횟수 (예전 기록은 0) */
+  cp: number;
   at: number;
   /** 판정 난이도 (lenient·normal·strict, 예전 기록은 없음) */
   diff?: string;
@@ -452,15 +455,16 @@ export function adofaiRankKey(level: LevelPackage['level']): string {
   return `adofai-${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-export async function submitScore(key: string, acc: number, diff?: string): Promise<boolean> {
+export async function submitScore(key: string, acc: number, diff?: string, cp = 0): Promise<boolean> {
   if (!me) return false;
   const { db, fs } = await sdk();
   const ref = fs.doc(db, 'scores', `${key}__${me.uid}`);
   const cur = await fs.getDoc(ref);
-  const prev = cur.exists() ? Number(cur.data().acc) : -1;
   const a = Math.round(acc * 100) / 100;
-  if (a <= prev) return false;
-  await fs.setDoc(ref, { levelKey: key, uid: me.uid, name: me.name, acc: a, at: fs.serverTimestamp(), ...(diff ? { diff } : {}) });
+  const c = Math.max(0, Math.round(cp));
+  // 체크포인트 적은 순 → 정확도 순으로 나을 때만 바꾼다 (firestore.rules와 같은 규칙)
+  if (cur.exists() && !betterRecord({ acc: a, cp: c }, { acc: Number(cur.data().acc) || 0, cp: Number(cur.data().cp) || 0 })) return false;
+  await fs.setDoc(ref, { levelKey: key, uid: me.uid, name: me.name, acc: a, cp: c, at: fs.serverTimestamp(), ...(diff ? { diff } : {}) });
   return true;
 }
 
@@ -471,8 +475,8 @@ export async function topScores(key: string, n = 20): Promise<ScoreRow[]> {
   const rows: ScoreRow[] = [];
   snap.forEach((d) => {
     const x = d.data();
-    rows.push({ uid: String(x.uid), name: String(x.name ?? ''), acc: Number(x.acc) || 0, at: x.at?.toMillis?.() ?? 0, diff: typeof x.diff === 'string' ? x.diff : undefined });
+    rows.push({ uid: String(x.uid), name: String(x.name ?? ''), acc: Number(x.acc) || 0, cp: Number(x.cp) || 0, at: x.at?.toMillis?.() ?? 0, diff: typeof x.diff === 'string' ? x.diff : undefined });
   });
-  rows.sort((a, b) => b.acc - a.acc || a.at - b.at);
+  rows.sort((a, b) => compareRecords(a, b) || a.at - b.at);
   return rows.slice(0, n);
 }

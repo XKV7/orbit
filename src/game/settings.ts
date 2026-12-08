@@ -1,3 +1,4 @@
+import { betterRecord } from '../core/record';
 import type { JudgeDifficulty } from '../core/judge';
 
 export interface UserSettings {
@@ -172,11 +173,41 @@ export function getBestDiff(id: string): JudgeDifficulty | null {
   return bestDiffs()[id] ?? null;
 }
 
-/** 최고 정확도 갱신 (그때의 판정 난이도도 기억). 갱신되면 true. */
-export function submitBest(id: string, acc: number, diff?: JudgeDifficulty): boolean {
+const BEST_CP_KEY = 'orbit.best.cp.v1';
+let bestCpCache: Record<string, { acc: number; cp: number }> | null = null;
+function bestCps(): Record<string, { acc: number; cp: number }> {
+  if (!bestCpCache) {
+    try {
+      bestCpCache = JSON.parse(localStorage.getItem(BEST_CP_KEY) ?? '{}') as Record<string, { acc: number; cp: number }>;
+    } catch {
+      bestCpCache = {};
+    }
+  }
+  return bestCpCache;
+}
+/**
+ * 최고 기록의 체크포인트 사용 횟수 (기기마다 기억). 기록한 정확도가 지금 최고 정확도와 다르면
+ * (이 기능 전 기록·다른 기기에서 동기화된 기록) 모른다 → 0.
+ */
+export function getBestCp(id: string): number {
+  const e = bestCps()[id];
+  return e && e.acc === bests()[id] ? e.cp : 0;
+}
+
+/**
+ * 최고 기록 갱신 (그때의 판정 난이도·체크포인트 횟수도 기억). 체크포인트 적은 순 → 정확도 순으로 나을 때만. 갱신되면 true.
+ */
+export function submitBest(id: string, acc: number, diff?: JudgeDifficulty, cp = 0): boolean {
   const b = bests();
-  if (b[id] !== undefined && b[id] >= acc) return false;
+  if (b[id] !== undefined && !betterRecord({ acc, cp }, { acc: b[id], cp: getBestCp(id) })) return false;
   b[id] = acc;
+  const c = bestCps();
+  c[id] = { acc, cp };
+  try {
+    localStorage.setItem(BEST_CP_KEY, JSON.stringify(c));
+  } catch {
+    /* 저장 못 해도 기록은 남긴다 */
+  }
   if (diff) {
     const d = bestDiffs();
     d[id] = diff;

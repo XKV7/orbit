@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (263개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (266개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 263개 통과)
+npx vitest run         # 테스트 (현재 266개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -170,6 +170,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #144 체크포인트 쓴 기록도 온라인 순위에 (사용자 요청 — #134 '0회만' 규칙을 바꿈): 정렬 = 체크포인트 적은 순 → 같으면 정확도 순(`src/core/record.ts` `compareRecords`·`betterRecord`·`formatRecord` → '79.00% (31)'). 한 사람당 기록 하나, 이 순서로 나을 때만 바뀜 — 0회 기록이 생기면 괄호 없는 기록으로 대체. 온라인 문서 `cp`(firestore.rules: 0 이상 정수, 갱신은 cp가 적거나 같은 cp에 정확도가 높을 때만, 예전 기록은 cp 0). 내 최고 기록도 같은 규칙(`orbit.best.cp.v1` {acc, cp} — 기록한 정확도가 지금 최고와 다르면 모름 = 0), 카드·순위 창에 괄호 표시. 테스트 3개(`tests/records.test.ts`), 에뮬레이터: 더 많은 cp·같은 cp 낮은 정확도·음수 거부, 같은 cp 높은 정확도·더 적은 cp·0회 허용.
 - #143 Skyscape(Plum) 타일·행성이 화면 밖으로 (사용자 .adofai): 회전·줌만 바꾸는 MoveCamera가 `"relativeTo": "Tile"`에 `"position": [null, null]`을 같이 적어 두는데, 변환기가 위치 없음 → '기준 타일·위치 0,0'으로 되돌려 진행 중인 카메라 이동(271번 기준 위로 17칸)이 끊겼다 → 두 칸 다 빈칸이면 `offset: [null, null]`(위치·이동 그대로, 기준도 그대로 — #142 축별 기준 규칙을 두 축 모두 빈칸에도). 0:26~0:36 타일 0 → 20~46개 보임. 남은 것: 0:38~0:44는 271번 기준 카메라 y 15·7칸(각도 지연 이벤트)이 위로 24칸 오르는 길을 못 따라감 — 원작 녹화로 확인 필요. 테스트 1개(`adofai-extra.test.ts`). 시험 도구 scratchpad `tools/offscreen.mjs`(곡 시각마다 현재 타일이 화면 밖인지).
 - #142 QuomodocunquizE 렉·안 보이는 구간 (사용자 태블릿 '프레임 표시': 계산 11~83ms·그리기 11~131ms — 계산도 컸다): ① **스타일 바뀐 타일을 매 프레임 다시 만들던 것** (RecolorTrack style을 자주 바꾸는 맵에서 프레임당 22~32개 지우고 새로 만듦) → standard·neon·basic·neonlight끼리는 모양이 같아 색만 바꾸고 orbit(띠)과 오갈 때만 다시 만듦: 타일 준비 8.5→2.5ms(CPU 4배 느리게) ② `VisualTimeline.advance`가 같은 시각에 시작하는 이벤트마다 진행 중 애니메이션 전부를 다시 적용(이벤트 수×애니메이션 수) → 애니메이션마다 마지막 적용 시각(`at`)을 기억해 같은 시각이면 건너뜀(결과 같음): 141초 4.5→3.0ms ③ 타격음을 칠 때마다 발진기·필터 노드를 새로 만들던 것 → 소리 묶음별로 처음 한 번 OfflineAudioContext로 파형을 만들어 두고 BufferSource 하나로 재생(`Sfx.prerender`) ④ **MoveCamera 기준 타일을 축별로**: position 한 칸만 정한 이벤트는 그 축의 기준만 이 타일로(빈 축은 기준도 그대로) — 856번 기준 세로 78칸(192박) 이동 중 966번 가로만 바꾸는 이벤트가 세로 기준까지 옮겨 0:46쯤 카메라가 길에서 약 30칸 벗어나 **타일·행성이 안 보였다**(보이는 타일 0 → 94). 시험 도구: `window.__orbitProf = {}`(구간별 계산 ms), `window.__orbitTl`·`__orbitCur`(연출 상태·현재 타일). 전·후 스크린샷 비교(그림은 같은 이름의 빈 그림 — 사용자에게 받은 QuomodocunquizE .adofai에 맞춰 만든 것).
 - #141 기록에 판정 난이도(느슨·보통·엄격) 표시 (사용자 요청): 온라인 순위 문서에 `diff`(firestore.rules: 있으면 lenient·normal·strict만), 순위 창에 열 추가(예전 기록은 '—'), 내 최고 기록도 그때 난이도를 기기에 기억(`orbit.best.diff.v1`, `getBestDiff` — 온라인 동기화는 숫자만이라 다른 기기 기록은 난이도 없음), 카드에 '최고 정확도 98.50% · 보통'. 순위는 난이도별로 나누지 않음(정확도로만 정렬).
@@ -179,7 +180,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 - #137 App Check 제공업체를 Fraud Defense(reCAPTCHA Enterprise, `ReCaptchaEnterpriseProvider`)로 — 콘솔에서 reCAPTCHA 클래식이 지원 종료로 막혀 있었다. 같은 사이트 키(GCP 프로젝트 adofai에 만든 키)를 쓰고 비밀 키는 필요 없음.
 - #136 App Check 사이트 키를 `.env.production`에 (`VITE_FIREBASE_APPCHECK_KEY`, reCAPTCHA v3, Firebase 프로젝트 'adofai'(=adofai-cb912)에서 만듦, 도메인 adofai-cb912.web.app·firebaseapp.com). 비밀 키는 사용자가 콘솔 App Check에 넣음. 콘솔 '적용(Enforce)'은 하루쯤 지표 본 뒤 사용자가 켜기로 함 — 켜기 전엔 막지 않는다.
 - #135 게임 밖에서의 접근 막기 (사용자: 외부 접근이 되나 → 둘 다 하자): ① `firestore.rules` 레벨·조각·영구 목록·순위 **읽기 = 로그인한 사람만** (예전엔 누구나 — `https://firestore.googleapis.com/v1/projects/adofai-cb912/databases/(default)/documents/levels`를 로그인 없이 받을 수 있었다). 화면: 영구 목록은 로그인 상태가 정해진 뒤(`authReady`) 로그인했을 때만 받고, 로그인하면 레벨 선택 화면이 다시 받음(`onProfile`), 비로그인이면 '로그인하면 영구 목록 레벨이 보여요' 안내, 온라인 레벨·순위 창은 먼저 로그인을 묻는다 ② App Check(reCAPTCHA v3) 코드: `.env.production`에 `VITE_FIREBASE_APPCHECK_KEY`(공개 사이트 키)가 있으면 `initializeAppCheck` — 사용자가 콘솔에서 키를 만들어 줘야 함, 콘솔에서 Firestore '적용(Enforce)'을 켜야 실제로 막힌다(켜기 전 몇 시간 지표 확인 권장). 에뮬레이터 시험: 로그인 읽기 허용·비로그인 레벨·조각·영구 목록·순위 거부.
-- #134 원작 맵 온라인 순위 + 체크포인트 0회만 순위 (사용자 요청, 저작권은 사용자가 숙지): 기기에서 불러온 원작 맵(`imported: 'adofai'`)도 `rankKey` → `adofaiRankKey`(제목·작곡가·BPM·길 각도·박자 이벤트(SetSpeed·Twirl·Midspin·Pause·Hold·MultiPlanet·PlanetEase·AutoPlay) JSON의 FNV 지문 'adofai-' + 16자리) — 누가 어디서 불러와도 같은 맵이면 같은 순위표, 연출·장식만 다른 판은 같은 표. 맵 내용은 서버에 안 보내고 지문만. 온라인 순위 제출은 체크포인트 사용 0회일 때만(모든 맵, 내 기기 최고 기록은 그대로), 결과 화면에 '(온라인 순위에 안 올라감)'. 테스트 3개(`tests/rankkey.test.ts`).
+- #134 원작 맵 온라인 순위 + 체크포인트 0회만 순위 (사용자 요청, 저작권은 사용자가 숙지): 기기에서 불러온 원작 맵(`imported: 'adofai'`)도 `rankKey` → `adofaiRankKey`(제목·작곡가·BPM·길 각도·박자 이벤트(SetSpeed·Twirl·Midspin·Pause·Hold·MultiPlanet·PlanetEase·AutoPlay) JSON의 FNV 지문 'adofai-' + 16자리) — 누가 어디서 불러와도 같은 맵이면 같은 순위표, 연출·장식만 다른 판은 같은 표. 맵 내용은 서버에 안 보내고 지문만. 온라인 순위 제출은 체크포인트 사용 0회일 때만 — #144에서 바뀜(체크포인트 쓴 기록도 올라가고 적은 순 정렬). 테스트 3개(`tests/rankkey.test.ts`).
 - #132 영구 목록 비밀번호를 되살림 (사용자: 올리고 내릴 때 비밀번호가 있어야) — 이제 **비밀번호(화면) + '-MAFD' 계정(서버 규칙)** 둘 다.
 - #131 영구 목록 권한을 비밀번호 대신 **계정 이름(닉네임)이 '-MAFD'로 끝나는 계정**으로 (사용자 요청, 이름을 바꿔도 형식이 맞으면 됨, 대소문자 그대로): 서버 `firestore.rules` `isMafd()`가 `users/{uid}.nickname`을 읽어 확인 — 고정 = MAFD 계정 + 자기가 올린 레벨, 빼기 = 고정한 계정 또는 MAFD 계정. 예전 비밀번호(SHA-256)는 화면에서만 확인해 우회 가능했고 지금은 없앰. 처음 로그인해 닉네임이 아직 저장 안 된 계정을 위해 고정·빼기 전에 지금 이름을 저장(`storeNickname`). 에뮬레이터 시험: 이름 없음·'민재'·'민재-mafd' 거부, '민재-MAFD' 허용, 다른 MAFD 계정은 남의 고정 빼기 허용, 일반 계정은 거부.
 - #130 설정 '보이는 범위'(`settings.viewRange`, 80~200%, 기기마다·온라인 동기화 안 함) (사용자: 원작보다 너무 확대돼 보임): 카메라 줌에 100/값을 곱함(`Game.viewZoom`, 기본 배율 `baseScale`은 그대로라 에디터·카메라 장식은 화면 고정). 기본 배율 자체(짧은 변 7타일)는 원작 타일 간격 1.5유닛·Phantigma 2:06 보이는 타일 수(원작 22·우리 23)로 맞춰 둔 것이라 바꾸지 않음 — 원작은 플레이어가 에디터에서 줌한 배율(userSizeMultiplier)이 플레이에도 적용돼 사람마다 넓게 보일 수 있다.

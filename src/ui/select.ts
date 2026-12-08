@@ -2,7 +2,8 @@ import { done } from '../diag';
 import { audio } from '../audio/engine';
 import { library } from '../levels/library';
 import { loadPackageAudio, PACKAGE_ACCEPT, packageFromFileList, packageFromSong, PackageError, songFromZip, SONG_OR_ZIP_ACCEPT, type LevelPackage } from '../levels/package';
-import { getBest, getBestDiff, JUDGE_NAME, settings } from '../game/settings';
+import { getBest, getBestCp, getBestDiff, JUDGE_NAME, settings } from '../game/settings';
+import { formatRecord } from '../core/record';
 import { ambient } from '../render/stage';
 import { alertBox, choiceBox, confirmBox, pguBadge, DIFFICULTY_CHOICES, fileButton, fileReadError, h, isTyping, SENSITIVITY_CHOICES, show, toast, warnIfHuge, type Screen } from './dom';
 import { PlayScreen } from './play';
@@ -220,7 +221,7 @@ export class SelectScreen implements Screen {
         h('div', { class: 'meta' }, `${m.artist}${m.author ? ' · 제작 ' + m.author : ''}`),
         h('div', { class: 'meta' }, `${p.level.settings.bpm} BPM · ${p.level.path.length + 1} 타일`),
         h('div', { class: 'stars' }, pguBadge(m.pgu)),
-        h('div', { class: 'best' }, best === null ? '기록 없음' : `최고 정확도 ${best.toFixed(2)}%${getBestDiff(p.id) ? ` · ${JUDGE_NAME[getBestDiff(p.id)!]}` : ''}`),
+        h('div', { class: 'best' }, best === null ? '기록 없음' : `최고 정확도 ${formatRecord({ acc: best, cp: getBestCp(p.id) })}${getBestDiff(p.id) ? ` · ${JUDGE_NAME[getBestDiff(p.id)!]}` : ''}`),
       );
       this.cards.append(card);
     }

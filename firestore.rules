@@ -69,7 +69,8 @@ service cloud.firestore {
 
     match /scores/{scoreId} {
       allow read: if signedIn();
-      // 문서 ID = {levelKey}__{uid}, 자기 기록만, 더 높을 때만 갱신
+      // 문서 ID = {levelKey}__{uid}, 자기 기록만. cp = 체크포인트 사용 횟수(없으면 0).
+      // 체크포인트 적은 순 → 같으면 정확도 높은 순으로 나을 때만 갱신 (src/core/record.ts와 같음)
       allow create: if signedIn()
         && request.resource.data.uid == request.auth.uid
         && scoreId == request.resource.data.levelKey + '__' + request.auth.uid
@@ -77,6 +78,7 @@ service cloud.firestore {
         && shortString(request.resource.data.name, 20)
         && request.resource.data.acc is number
         && request.resource.data.acc >= 0 && request.resource.data.acc <= 100
+        && request.resource.data.get('cp', 0) is int && request.resource.data.get('cp', 0) >= 0
         && request.resource.data.at == request.time
         && (!('diff' in request.resource.data) || request.resource.data.diff in ['lenient', 'normal', 'strict']);
       allow update: if signedIn()
@@ -85,7 +87,10 @@ service cloud.firestore {
         && request.resource.data.levelKey == resource.data.levelKey
         && shortString(request.resource.data.name, 20)
         && request.resource.data.acc is number
-        && request.resource.data.acc > resource.data.acc && request.resource.data.acc <= 100
+        && request.resource.data.acc >= 0 && request.resource.data.acc <= 100
+        && request.resource.data.get('cp', 0) is int && request.resource.data.get('cp', 0) >= 0
+        && (request.resource.data.get('cp', 0) < resource.data.get('cp', 0)
+          || (request.resource.data.get('cp', 0) == resource.data.get('cp', 0) && request.resource.data.acc > resource.data.acc))
         && request.resource.data.at == request.time
         && (!('diff' in request.resource.data) || request.resource.data.diff in ['lenient', 'normal', 'strict']);
       allow delete: if false;
