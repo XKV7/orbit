@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (266개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (268개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 266개 통과)
+npx vitest run         # 테스트 (현재 268개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -170,6 +170,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #145 Skyscape '플레이 준비' 단계에서 태블릿 탭이 꺼짐 (사용자 진단 창 캡처, 그때 JS 힙 235MB): 그림 미리 올리기가 폰 사진(4000×3000)까지 **원본 크기로 해독**한 뒤 줄여 올려, 해독한 원본이 GC 전까지 메모리에 남았다(JS 힙으로 안 잡힘). → 줄여 올릴 그림은 `createImageBitmap(blob, {resizeWidth, resizeHeight})`로 처음부터 줄인 크기로 해독하고 올린 뒤 `close()` (`scaledBitmap`), 크게 다시 올리기(`upgrade`)도 목표 크기로 해독, 그림 요소로 올린 경우도 줄였으면 원본을 놓음(`releaseImage`). 폰 사진은 EXIF 회전이 있어 머리말 크기(회전 전)로 크기를 정하면 찌그러지므로 `jpegOrientation`(5~8이면 가로·세로 바꿈). 측정(Pixel 7 흉내, Skyscape .adofai + 4000×3000 jpg 9장·2000×2000 png 102장 가짜 그림): 렌더러 최고 961→552MB, 미리 올리는 동안 920→410MB, 8초 뒤 881→536MB. 전·후 화면 같음. 같은 메시지의 'Skyscape 화면이 줄어듦'은 맵의 필터(1번 타일 TV_WideScreenHV Size 80, 50번 WideScreenHorizontal 55·Vertical 80, 99번 Fisheye 47) — 의도된 연출. 우리는 Smooth(띠 가장자리 부드럽게)를 무시하고 딱 자른 띠로 그림.
 - #144 체크포인트 쓴 기록도 온라인 순위에 (사용자 요청 — #134 '0회만' 규칙을 바꿈): 정렬 = 체크포인트 적은 순 → 같으면 정확도 순(`src/core/record.ts` `compareRecords`·`betterRecord`·`formatRecord` → '79.00% (31)'). 한 사람당 기록 하나, 이 순서로 나을 때만 바뀜 — 0회 기록이 생기면 괄호 없는 기록으로 대체. 온라인 문서 `cp`(firestore.rules: 0 이상 정수, 갱신은 cp가 적거나 같은 cp에 정확도가 높을 때만, 예전 기록은 cp 0). 내 최고 기록도 같은 규칙(`orbit.best.cp.v1` {acc, cp} — 기록한 정확도가 지금 최고와 다르면 모름 = 0), 카드·순위 창에 괄호 표시. 테스트 3개(`tests/records.test.ts`), 에뮬레이터: 더 많은 cp·같은 cp 낮은 정확도·음수 거부, 같은 cp 높은 정확도·더 적은 cp·0회 허용.
 - #143 Skyscape(Plum) 타일·행성이 화면 밖으로 (사용자 .adofai): 회전·줌만 바꾸는 MoveCamera가 `"relativeTo": "Tile"`에 `"position": [null, null]`을 같이 적어 두는데, 변환기가 위치 없음 → '기준 타일·위치 0,0'으로 되돌려 진행 중인 카메라 이동(271번 기준 위로 17칸)이 끊겼다 → 두 칸 다 빈칸이면 `offset: [null, null]`(위치·이동 그대로, 기준도 그대로 — #142 축별 기준 규칙을 두 축 모두 빈칸에도). 0:26~0:36 타일 0 → 20~46개 보임. 남은 것: 0:38~0:44는 271번 기준 카메라 y 15·7칸(각도 지연 이벤트)이 위로 24칸 오르는 길을 못 따라감 — 원작 녹화로 확인 필요. 테스트 1개(`adofai-extra.test.ts`). 시험 도구 scratchpad `tools/offscreen.mjs`(곡 시각마다 현재 타일이 화면 밖인지).
 - #142 QuomodocunquizE 렉·안 보이는 구간 (사용자 태블릿 '프레임 표시': 계산 11~83ms·그리기 11~131ms — 계산도 컸다): ① **스타일 바뀐 타일을 매 프레임 다시 만들던 것** (RecolorTrack style을 자주 바꾸는 맵에서 프레임당 22~32개 지우고 새로 만듦) → standard·neon·basic·neonlight끼리는 모양이 같아 색만 바꾸고 orbit(띠)과 오갈 때만 다시 만듦: 타일 준비 8.5→2.5ms(CPU 4배 느리게) ② `VisualTimeline.advance`가 같은 시각에 시작하는 이벤트마다 진행 중 애니메이션 전부를 다시 적용(이벤트 수×애니메이션 수) → 애니메이션마다 마지막 적용 시각(`at`)을 기억해 같은 시각이면 건너뜀(결과 같음): 141초 4.5→3.0ms ③ 타격음을 칠 때마다 발진기·필터 노드를 새로 만들던 것 → 소리 묶음별로 처음 한 번 OfflineAudioContext로 파형을 만들어 두고 BufferSource 하나로 재생(`Sfx.prerender`) ④ **MoveCamera 기준 타일을 축별로**: position 한 칸만 정한 이벤트는 그 축의 기준만 이 타일로(빈 축은 기준도 그대로) — 856번 기준 세로 78칸(192박) 이동 중 966번 가로만 바꾸는 이벤트가 세로 기준까지 옮겨 0:46쯤 카메라가 길에서 약 30칸 벗어나 **타일·행성이 안 보였다**(보이는 타일 0 → 94). 시험 도구: `window.__orbitProf = {}`(구간별 계산 ms), `window.__orbitTl`·`__orbitCur`(연출 상태·현재 타일). 전·후 스크린샷 비교(그림은 같은 이름의 빈 그림 — 사용자에게 받은 QuomodocunquizE .adofai에 맞춰 만든 것).

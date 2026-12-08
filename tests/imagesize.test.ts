@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { imageSize } from '../src/render/imagesize';
+import { imageSize, jpegOrientation } from '../src/render/imagesize';
 
 /** 37×21 빨간 그림 (ImageMagick으로 만든 것) */
 const FILES: [string, string][] = [
@@ -25,5 +25,30 @@ describe('그림 크기 (머리말만 읽기)', () => {
     expect(imageSize(new Uint8Array([1, 2, 3, 4, 5]))).toBeNull();
     expect(imageSize(bytes(FILES[0][1]).slice(0, 12))).toBeNull();
     expect(imageSize(bytes(FILES[1][1]).slice(0, 20))).toBeNull();
+  });
+});
+
+describe('JPEG EXIF 회전 (폰 사진)', () => {
+  /** 기존 JPEG 앞에 EXIF(APP1) 조각을 끼운다 — 회전 값 v, 바이트 순서 le */
+  const withExif = (v: number, le: boolean) => {
+    const jpg = bytes(FILES[1][1]);
+    const u16 = (x: number) => (le ? [x & 255, x >> 8] : [x >> 8, x & 255]);
+    const u32 = (x: number) => (le ? [x & 255, (x >> 8) & 255, (x >> 16) & 255, x >>> 24] : [x >>> 24, (x >> 16) & 255, (x >> 8) & 255, x & 255]);
+    const tiff = [...(le ? [0x49, 0x49] : [0x4d, 0x4d]), ...u16(42), ...u32(8), ...u16(2), ...u16(0x010f), ...u16(2), ...u32(1), 0, 0, 0, 0, ...u16(0x0112), ...u16(3), ...u32(1), ...u16(v), 0, 0, ...u32(0)];
+    const body = [0x45, 0x78, 0x69, 0x66, 0, 0, ...tiff];
+    const app1 = [0xff, 0xe1, (body.length + 2) >> 8, (body.length + 2) & 255, ...body];
+    return new Uint8Array([0xff, 0xd8, ...app1, ...jpg.slice(2)]);
+  };
+  it('회전 값을 읽는다 (리틀·빅 엔디언)', () => {
+    expect(jpegOrientation(withExif(6, true))).toBe(6);
+    expect(jpegOrientation(withExif(8, false))).toBe(8);
+    expect(jpegOrientation(withExif(3, true))).toBe(3);
+    // 크기 읽기는 그대로 (회전 전 크기)
+    expect(imageSize(withExif(6, true))).toEqual({ w: 37, h: 21 });
+  });
+  it('EXIF가 없거나 JPEG가 아니면 1', () => {
+    expect(jpegOrientation(bytes(FILES[1][1]))).toBe(1);
+    expect(jpegOrientation(bytes(FILES[0][1]))).toBe(1);
+    expect(jpegOrientation(withExif(6, true).slice(0, 30))).toBe(1);
   });
 });
