@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compileChart } from '../src/core/chart';
-import { addToRange, copyRange, deleteRange, mirrorRange, pasteAfter } from '../src/core/editorOps';
+import { addToRange, copyRange, deleteRange, mirrorRange, pasteAfter, rotateRange } from '../src/core/editorOps';
 import { emptyLevel } from '../src/core/level';
 import type { LevelData } from '../src/core/types';
 
@@ -65,6 +65,20 @@ describe('범위 편집', () => {
       for (let i = 2; i < 5; i++) expect(after.tiles[i].beats).toBeCloseTo(before.tiles[i].beats);
       expect(m.path[2]).toBe(ax === 'h' ? 30 : 210);
     }
+  });
+
+  it('범위 돌리기: 범위 안 타일 박자는 그대로, 각도는 모두 같은 만큼', () => {
+    const l = lvl([0, 60, 150, 90, 210, 0, 0]);
+    const before = compileChart(l);
+    for (const d of [90, -45, 180, 15]) {
+      const m = rotateRange(l, 2, 5, d);
+      const after = compileChart(m);
+      for (let i = 2; i < 5; i++) expect(after.tiles[i].beats).toBeCloseTo(before.tiles[i].beats);
+      for (let i = 1; i <= 4; i++) expect((((m.path[i] - l.path[i]) % 360) + 360) % 360).toBeCloseTo(((d % 360) + 360) % 360);
+      expect(m.path[0]).toBe(l.path[0]);
+      expect(m.path[5]).toBe(l.path[5]);
+    }
+    expect(rotateRange(l, 2, 5, 360)).toBe(l);
   });
 
   it('범위에 이벤트 넣기', () => {

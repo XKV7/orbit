@@ -10,6 +10,7 @@ import {
   deleteRange,
   mirrorRange,
   pasteAfter,
+  rotateRange,
   type TileClip,
   spinCamera,
   deleteTile,
@@ -292,6 +293,15 @@ export class EditorScreen implements Screen {
   private collapsed = new Set<number>();
   private expandedTile = -1;
   private evFilter = '';
+  /** 범위 돌리기 각도 (기억) */
+  private rotDeg = (() => {
+    try {
+      const v = Number(localStorage.getItem('orbit.editor.rotDeg'));
+      return Number.isFinite(v) && v > 0 ? v : 90;
+    } catch {
+      return 90;
+    }
+  })();
   private hintOpen = loadFlag('orbit.editor.hint', false);
   private sideHidden = loadFlag('orbit.editor.sideHidden', false);
   private rootEl: HTMLElement | null = null;
@@ -830,8 +840,13 @@ export class EditorScreen implements Screen {
     if (e.shiftKey && e.key.startsWith('Arrow')) {
       // 15° 단위 미세 각도: ←/↑ 반시계(+15°), →/↓ 시계(−15°)
       e.preventDefault();
-      if (this.sel >= this.level.path.length) return;
       const d = e.key === 'ArrowLeft' || e.key === 'ArrowUp' ? 15 : -15;
+      // 범위가 있으면 범위 모양을 통째로 15°씩 돌린다
+      if (this.range()) {
+        this.rotateSel(d);
+        return;
+      }
+      if (this.sel >= this.level.path.length) return;
       this.setAngle(this.level.path[this.sel] + d);
       return;
     }
@@ -979,6 +994,20 @@ export class EditorScreen implements Screen {
     if (Math.max(a, b) < 1) return;
     this.commit(mirrorRange(this.level, a, b, axis));
     toast(`${axis === 'h' ? '좌우' : '상하'}로 뒤집었어요 (범위 안 박자는 그대로 — 회전 반전 자동) · 되돌리기 Ctrl+Z`, 3500);
+  }
+
+  /** 범위(없으면 선택 타일) 모양을 통째로 돌리기 (+ 반시계) */
+  private rotateSel(deg: number): void {
+    const [a, b] = this.rangeOrSel();
+    if (Math.max(a, b) < 1) {
+      toast('0번 타일은 들어오는 방향이 없어 돌릴 수 없어요 — 1번 타일부터 골라 주세요', 3000);
+      return;
+    }
+    const next = rotateRange(this.level, a, b, deg);
+    if (next === this.level) return;
+    this.commit(next);
+    this.ensureVisible();
+    toast(`타일 ${Math.max(1, Math.min(a, b))}~${Math.max(a, b)}: ${deg > 0 ? '반시계' : '시계'} ${Math.abs(deg)}° 돌렸어요 (범위 안 박자 그대로) · 되돌리기 Ctrl+Z`, 3000);
   }
 
   private addToSel(type: ActionType): void {
@@ -1680,7 +1709,7 @@ export class EditorScreen implements Screen {
       h('button', { class: 'btn small hint-close', title: '닫기 (?)', onclick: () => this.toggleHint() }, '✕'),
       h('div', null, 'D/W/A/S = 0°/90°/180°/270° · E/Q/Z/C = 45°/135°/225°/315° 타일 추가'),
       h('div', null, 'Shift+방향키 = 15° 미세 조정 · ←/→ 선택 이동 · Backspace 삭제 · T 회전 반전'),
-      h('div', null, 'Shift+Enter 범위 시작/풀기 · Shift+클릭 범위 · Esc 범위 풀기'),
+      h('div', null, 'Shift+Enter 범위 시작/풀기 · Shift+클릭 범위 · Esc 범위 풀기 · 범위에서 Shift+←/→ = 범위 15° 돌리기'),
       h('div', null, 'Ctrl+C/X/V 복사·잘라내기·붙여넣기 (선택 타일 뒤에) · 범위에서 Backspace = 범위 지우기'),
       h('div', null, 'Ctrl+Z/Y 실행 취소/다시 실행 · Space 플레이테스트 · F 선택 타일로 · ? 이 안내'),
       h('div', null, '줌: 마우스 휠 · 두 손가락 핀치 · +/− 키 · 0 전체 보기 · 드래그로 이동'),
@@ -1965,6 +1994,44 @@ export class EditorScreen implements Screen {
         btn('좌우 뒤집기', '모양을 좌우로 뒤집어요 (박자 그대로 — 회전 반전 자동)', () => this.mirrorSel('h')),
         btn('상하 뒤집기', '모양을 위아래로 뒤집어요 (박자 그대로 — 회전 반전 자동)', () => this.mirrorSel('v')),
       ),
+      h('h3', null, '돌리기'),
+      (() => {
+        const deg = h('input', {
+          type: 'number',
+          min: 1,
+          max: 359,
+          step: 15,
+          value: this.rotDeg,
+          style: 'width:5.5em',
+          title: '돌릴 각도 (도)',
+          onchange: () => {
+            const v = Math.abs(Number(deg.value));
+            if (Number.isFinite(v) && v > 0) {
+              this.rotDeg = v;
+              saveFlag('orbit.editor.rotDeg', String(v));
+            }
+          },
+        }) as HTMLInputElement;
+        const cur = () => {
+          const v = Math.abs(Number(deg.value));
+          return Number.isFinite(v) && v > 0 ? v : this.rotDeg;
+        };
+        const quick = (v: number) => h('button', { class: 'btn small', onclick: () => ((deg.value = String(v)), (this.rotDeg = v), saveFlag('orbit.editor.rotDeg', String(v))) }, `${v}°`);
+        return h(
+          'div',
+          { class: 'col', style: 'gap:6px' },
+          h(
+            'div',
+            { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+            btn('↺ 반시계', '범위 모양을 통째로 반시계 방향으로 (Shift+←는 15°씩)', () => this.rotateSel(cur())),
+            deg,
+            h('span', { class: 'dim' }, '°'),
+            btn('↻ 시계', '범위 모양을 통째로 시계 방향으로 (Shift+→는 15°씩)', () => this.rotateSel(-cur())),
+          ),
+          h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, quick(15), quick(30), quick(45), quick(60), quick(90), quick(120), quick(180)),
+          h('div', { class: 'dim', style: 'font-size:12px' }, '범위 안 타일끼리 꺾이는 각은 그대로라 박자도 그대로예요. 범위가 있으면 Shift+←/→로 15°씩 돌려요.'),
+        );
+      })(),
       h('h3', null, '범위 타일마다 이벤트 넣기'),
       h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, h('div', { class: 'grow' }, typeSel), btn('넣기', '범위 안 타일마다 하나씩', () => this.addToSel(typeSel.value as ActionType))),
       h('div', { class: 'dim', style: 'font-size:12px' }, "범위로 하는 도구: '도구' 탭의 마법진 정박·카메라 계속 회전은 칸을 비우면 이 범위를 써요."),

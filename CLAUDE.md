@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (272개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (273개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 272개 통과)
+npx vitest run         # 테스트 (현재 273개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -170,6 +170,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #148 에디터 범위 돌리기 (사용자 요청): `rotateRange`(범위 타일로 들어오는 각도 path[lo-1..hi-1]에 같은 각을 더함 — 범위 안 꺾임각·박자 그대로, 이어지는 곳만 바뀜). 범위 탭 '돌리기'(↺ 반시계·↻ 시계, 각도 칸 + 15·30·45·60·90·120·180° 빠른 버튼, `orbit.editor.rotDeg`), 범위가 있으면 Shift+←/→ = 범위 15° 돌리기(없으면 예전처럼 선택 타일 각도). 테스트 1개, 브라우저: 3~6번 +90°·+15°·되돌리기.
 - #147 에디터 화면 정리 (사용자 요청 1~6 + 방향 패드 켜고 끄기): ① 위 버튼 12개 → 메뉴 5개(파일·음원·그림·자동·공유·보기, `menu`/`item`, `.ed-menu` — 기존 `.menu` 클래스는 타이틀 화면 것이라 이름을 피함) ② 오른쪽 칸 탭 [타일·이벤트 / 범위 / 음악 / 도구 / 레벨] (`SIDE_TABS`, localStorage `orbit.editor.tab`) ③ 이벤트가 둘 이상이면 한 줄 요약으로 접고(`eventSummary`) 누르면 펼침, 4개 넘으면 찾기 칸·모두 펼치기, 새로 넣은 이벤트는 펼침 ④ **범위 선택**: Shift+Enter(범위 시작/풀기, 태블릿 키보드용)·Shift+클릭·범위 탭의 시작/끝 번호 칸('선택 타일로'), 범위가 있으면 클릭·방향키는 범위 끝만 옮김, Esc는 먼저 범위만 풂. 범위 편집(`src/core/editorOps.ts`): `copyRange`(타일로 들어오는 각도 + 이벤트, 앞 공전 방향 기억)·`pasteAfter`(선택 타일 뒤에, 공전 방향이 다르면 회전 반전으로 맞춰 박자 그대로)·`deleteRange`·`mirrorRange`(좌우 180−a·상하 −a, 범위 첫·끝 타일에 회전 반전 → 범위 안 박자 그대로)·`addToRange`, Ctrl+C/X/V·Backspace. 마법진 정박·카메라 계속 회전은 칸을 비우면 범위를 씀. 트랙에 범위 타일 노란 표시(`TrackUpdate.range`) ⑤ 빠른 이벤트 버튼 12개(`QUICK_EVENTS`, 그림 문자 아이콘 — 원작 아이콘 아님) ⑥ 단축키 안내는 접어 두고 '단축키 (?)' 버튼·? 키, 타임라인 위 가장자리 끌어 높이 조절(`--ed-bottom-h`, `orbit.editor.bottomH`), 오른쪽 칸 숨기기(`side-hidden`) ⑦ 방향 패드는 지우지 않고 '패드 켜기/끄기' 버튼·보기 메뉴(기억됨). 테스트 4개(`tests/editor-range.test.ts`), 브라우저: 메뉴·탭·범위 복사/붙여넣기(6450→6454)·뒤집기·접기/찾기·패드·타임라인 높이 새로고침 뒤 유지.
 - #146 렉 (사용자: '진짜 렉좀'): 태블릿 GPU(타일 방식)는 그리던 화면을 중간에 다른 그림으로 바꿨다 돌아오면 화면 전체를 메모리에서 다시 읽는다 — 이 '화면 다시 읽기'를 셈(scratchpad `lag/bw.mjs`: bindFramebuffer·viewport·draw를 가로채 이미 그린 버퍼로 돌아온 횟수·넓이, `lag/bwwho.mjs`: 원인별). QuomodocunquizE 한 프레임 7~12번, 그중 가리기(AlphaMask 필터, 가려진 장식마다 1번)가 약 70% ① **가려진 그림(스프라이트)은 셰이더에서 가림막 그림을 바로 읽어 한 번에** (`MaskedQuad`: 같은 자리·모양의 Mesh + 셰이더, 꼭짓점의 무대 좌표 / 화면 크기로 가림막 RT를 읽음, 안쪽·바깥쪽 `uInverse`. 스프라이트는 renderable=false로 두고 매 프레임 따라감). 글자·도형·반복 그림·입자는 예전처럼 Pixi 가리기. 시험용 `window.__orbitPixiMask = true` = 예전 방식 ② **크기 0인 장식은 그리지 않음** — 크기 0으로 숨겨 둔 Difference 섞기·가리기 장식이 보이지 않는데도 화면 크기 그리기를 한 번씩 했다. 결과(QuomodocunquizE 0:30~3:06): 화면 다시 읽기 7.7~15.6 → 1.0~3.1번/프레임, 렌더 타깃 바꿈 36~72 → 21~32번. Skyscape 2:10(화면 크기 Overlay 섞기 그림이 보통 그림 사이에 끼어 있음, 약 10번)은 그대로 — 순서를 바꿔야 해서 손대지 않음. 화면: 같은 빌드 예전/새 방식, main/새 빌드 스크린샷 비교로 같음(판정 글자 타이밍만 다름, 960×540·1280×800). 소프트웨어 GPU라 fps는 못 잼 — 태블릿 '프레임 표시' 숫자로 확인할 것. 시험 레벨 그림은 같은 이름의 색 동그라미(scratchpad `qmc/qmc.zip`). 시험용 전역 `window.__orbitDeco`(장식 뷰).
 - #145 Skyscape '플레이 준비' 단계에서 태블릿 탭이 꺼짐 (사용자 진단 창 캡처, 그때 JS 힙 235MB): 그림 미리 올리기가 폰 사진(4000×3000)까지 **원본 크기로 해독**한 뒤 줄여 올려, 해독한 원본이 GC 전까지 메모리에 남았다(JS 힙으로 안 잡힘). → 줄여 올릴 그림은 `createImageBitmap(blob, {resizeWidth, resizeHeight})`로 처음부터 줄인 크기로 해독하고 올린 뒤 `close()` (`scaledBitmap`), 크게 다시 올리기(`upgrade`)도 목표 크기로 해독, 그림 요소로 올린 경우도 줄였으면 원본을 놓음(`releaseImage`). 폰 사진은 EXIF 회전이 있어 머리말 크기(회전 전)로 크기를 정하면 찌그러지므로 `jpegOrientation`(5~8이면 가로·세로 바꿈). 측정(Pixel 7 흉내, Skyscape .adofai + 4000×3000 jpg 9장·2000×2000 png 102장 가짜 그림): 렌더러 최고 961→552MB, 미리 올리는 동안 920→410MB, 8초 뒤 881→536MB. 전·후 화면 같음. 같은 메시지의 'Skyscape 화면이 줄어듦'은 맵의 필터(1번 타일 TV_WideScreenHV Size 80, 50번 WideScreenHorizontal 55·Vertical 80, 99번 Fisheye 47) — 의도된 연출. 우리는 Smooth(띠 가장자리 부드럽게)를 무시하고 딱 자른 띠로 그림.
