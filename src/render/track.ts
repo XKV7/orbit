@@ -33,6 +33,8 @@ export interface TrackUpdate {
   view: ViewRect;
   /** 에디터 선택 타일. */
   selected?: number;
+  /** 에디터 선택 범위 [처음, 끝] (타일마다 옅은 표시) */
+  range?: [number, number] | null;
   /** 에디터: 박 수 표시. */
   showBeats?: boolean;
   /** 곡 시각 (초) — 타일 등장·퇴장 애니메이션용. 없으면 애니메이션 없이 모두 보임. */
@@ -386,6 +388,16 @@ export class TrackView {
     this.visibleCount = nowVisible.size;
 
     this.selGfx.clear();
+    if (u.range) {
+      // 보이는 타일 중 범위 안만 (긴 범위도 화면 근처만 그린다)
+      const [lo, hi] = u.range;
+      for (const i of this.visible) {
+        if (i < lo || i > hi) continue;
+        const p = this.pos(i);
+        this.selGfx.circle(p.x, p.y, BAND_W * 0.55);
+      }
+      this.selGfx.fill({ color: 0xffd34d, alpha: 0.28 });
+    }
     if (u.selected !== undefined && u.selected >= 0 && u.selected < tiles.length) {
       const p = this.pos(u.selected);
       this.selGfx.circle(p.x, p.y, BAND_W * 0.9).stroke({ width: 3, color: 0x7ad1ff, alpha: 0.95 });
