@@ -5,6 +5,12 @@ import { compileChart, type Chart } from '../core/chart';
 import { toHex } from '../core/color';
 import {
   addAction,
+  addToRange,
+  copyRange,
+  deleteRange,
+  mirrorRange,
+  pasteAfter,
+  type TileClip,
   spinCamera,
   deleteTile,
   fillStraight,
@@ -153,6 +159,62 @@ export function openInEditor(src: LevelPackage): void {
   void show(new EditorScreen());
 }
 
+const SIDE_TABS = ['tile', 'range', 'music', 'tools', 'level'] as const;
+type SideTab = (typeof SIDE_TABS)[number];
+const TAB_LABEL: Record<SideTab, string> = { tile: '타일·이벤트', range: '범위', music: '음악', tools: '도구', level: '레벨' };
+
+/** 자주 쓰는 이벤트 빠르게 넣기 (아이콘 · 이름) */
+const QUICK_EVENTS: [ActionType, string][] = [
+  ['SetSpeed', '⏩'],
+  ['Twirl', '🔄'],
+  ['Camera', '🎥'],
+  ['Flash', '✨'],
+  ['RecolorTrack', '🎨'],
+  ['MoveTrack', '↗️'],
+  ['Filter', '🌫️'],
+  ['MoveDecorations', '🖼️'],
+  ['Pause', '⏸️'],
+  ['Hold', '✋'],
+  ['Midspin', '↩️'],
+  ['Checkpoint', '🚩'],
+];
+
+function loadFlag(key: string, def: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    return v === null ? def : v === '1';
+  } catch {
+    return def;
+  }
+}
+function saveFlag(key: string, v: boolean | string): void {
+  try {
+    localStorage.setItem(key, typeof v === 'string' ? v : v ? '1' : '0');
+  } catch {
+    /* 무시 */
+  }
+}
+
+/** 이벤트 한 줄 요약 (접었을 때) */
+function eventSummary(a: Action): string {
+  const rec = a as unknown as Record<string, unknown>;
+  const parts: string[] = [];
+  for (const f of SCHEMA[a.type]) {
+    const v = rec[f.k];
+    if (v === undefined || v === null || v === '') continue;
+    let s: string;
+    if (typeof v === 'boolean') s = v ? f.label : '';
+    else if (Array.isArray(v)) s = `${f.label} ${v.map((x) => (x === null ? '–' : typeof x === 'number' ? +x.toFixed(3) : String(x))).join(', ')}`;
+    else if (typeof v === 'number') s = `${f.label} ${+v.toFixed(3)}`;
+    else if (typeof v === 'object') continue;
+    else s = `${f.label} ${String(v)}`;
+    if (s) parts.push(s);
+    if (parts.join(' · ').length > 70) break;
+  }
+  const t = parts.join(' · ');
+  return t.length > 80 ? `${t.slice(0, 78)}…` : t;
+}
+
 export class EditorScreen implements Screen {
   private pkg = initialPackage();
   private level: LevelData = this.pkg.level;
@@ -210,6 +272,29 @@ export class EditorScreen implements Screen {
       return false;
     }
   })();
+  /** 범위 선택 기준 타일 (Shift+Enter·Shift+클릭) — 범위 = 기준 ~ 선택 타일 */
+  private anchor: number | null = null;
+  /** 복사한 타일 묶음 (Ctrl+C / Ctrl+V) */
+  private clip: TileClip | null = null;
+  /** 오른쪽 칸 탭 */
+  private tab: SideTab = (() => {
+    try {
+      const t = localStorage.getItem('orbit.editor.tab');
+      if (t && (SIDE_TABS as readonly string[]).includes(t)) return t as SideTab;
+    } catch {
+      /* 무시 */
+    }
+    return 'tile';
+  })();
+  /** 펼친 이벤트 (이벤트 번호) — 타일을 바꾸면 비운다 */
+  private expanded = new Set<number>();
+  /** 하나뿐이라 펼쳐 두는 이벤트를 직접 접은 것 */
+  private collapsed = new Set<number>();
+  private expandedTile = -1;
+  private evFilter = '';
+  private hintOpen = loadFlag('orbit.editor.hint', false);
+  private sideHidden = loadFlag('orbit.editor.sideHidden', false);
+  private rootEl: HTMLElement | null = null;
   private drag: { x: number; y: number; cx: number; cy: number; moved: boolean } | null = null;
   private readonly eng = audio();
   private readonly sfx = new Sfx(this.eng);
@@ -406,6 +491,7 @@ export class EditorScreen implements Screen {
 
   private select(i: number, focus = true): void {
     this.sel = Math.max(0, Math.min(i, this.chart.finish));
+    if (this.anchor !== null) this.anchor = Math.min(this.anchor, this.chart.finish);
     this.wave.selected = this.sel;
     this.wave.focus(this.chart.times[this.sel]);
     this.wave.draw();
@@ -461,6 +547,8 @@ export class EditorScreen implements Screen {
       /* 무시 */
     }
     if (this.padEl) this.padEl.hidden = !this.padVisible;
+    this.applyLayout();
+    toast(this.padVisible ? '방향 패드를 켰어요' : '방향 패드를 껐어요 (보기 메뉴·패드 버튼으로 다시 켜기)', 2000);
   }
 
   private buildPad(): HTMLElement {
@@ -653,7 +741,10 @@ export class EditorScreen implements Screen {
           best = i;
         }
       }
-      if (best >= 0) this.select(best, false);
+      if (best < 0) return;
+      // Shift+클릭: 지금 타일부터 누른 타일까지 범위 (범위가 있으면 그냥 클릭·방향키도 범위 끝을 옮긴다 — 풀기는 Esc)
+      if (e.shiftKey && this.anchor === null) this.anchor = this.sel;
+      this.select(best, false);
     };
     // iOS 사파리의 페이지 확대 제스처 막기 (캔버스 핀치는 위에서 직접 처리)
     const gesture = (e: Event) => e.preventDefault();
@@ -715,6 +806,26 @@ export class EditorScreen implements Screen {
       void this.saveJson();
       return;
     }
+    if (ctrl && (e.key === 'c' || e.key === 'C' || e.key === 'x' || e.key === 'X')) {
+      e.preventDefault();
+      this.copySel(e.key === 'x' || e.key === 'X');
+      return;
+    }
+    if (ctrl && (e.key === 'v' || e.key === 'V')) {
+      e.preventDefault();
+      this.pasteClip();
+      return;
+    }
+    if (e.shiftKey && e.key === 'Enter') {
+      e.preventDefault();
+      this.toggleAnchor();
+      return;
+    }
+    if (e.key === '?') {
+      e.preventDefault();
+      this.toggleHint();
+      return;
+    }
     if (ctrl || e.altKey) return;
     if (e.shiftKey && e.key.startsWith('Arrow')) {
       // 15° 단위 미세 각도: ←/↑ 반시계(+15°), →/↓ 시계(−15°)
@@ -733,7 +844,7 @@ export class EditorScreen implements Screen {
       case 'Backspace':
       case 'Delete':
         e.preventDefault();
-        this.removeTile();
+        this.deleteSel();
         break;
       case 'ArrowLeft':
       case 'ArrowDown':
@@ -775,9 +886,105 @@ export class EditorScreen implements Screen {
         this.centerOn(this.sel);
         break;
       case 'Escape':
-        void show(new TitleScreen());
+        // 범위가 있으면 먼저 범위만 푼다 (실수로 에디터를 나가지 않게)
+        if (this.anchor !== null) this.clearRange();
+        else void show(new TitleScreen());
         break;
     }
+  }
+
+  // ───────────────────────── 범위 선택 ─────────────────────────
+
+  /** 지금 범위 [처음, 끝] (기준 타일이 없으면 null) */
+  private range(): [number, number] | null {
+    if (this.anchor === null) return null;
+    const a = Math.max(0, Math.min(this.anchor, this.chart.finish));
+    return [Math.min(a, this.sel), Math.max(a, this.sel)];
+  }
+
+  /** Shift+Enter: 지금 타일을 범위 시작으로 (이미 범위면 풀기) */
+  private toggleAnchor(): void {
+    if (this.anchor !== null) this.clearRange();
+    else {
+      this.anchor = this.sel;
+      toast('범위 시작 — 다른 타일로 옮기면 그 사이가 범위예요 (Shift+Enter 다시 · Esc 풀기)', 3500);
+      this.renderSide();
+    }
+  }
+
+  private clearRange(): void {
+    if (this.anchor === null) return;
+    this.anchor = null;
+    this.renderSide();
+  }
+
+  /** n~m을 범위로 (번호 칸에서) */
+  private setRange(from: number, to: number): void {
+    const f = Math.max(0, Math.min(this.chart.finish, Math.round(from)));
+    const t = Math.max(0, Math.min(this.chart.finish, Math.round(to)));
+    this.anchor = f;
+    this.select(t);
+  }
+
+  /** 범위(없으면 선택 타일 하나) */
+  private rangeOrSel(): [number, number] {
+    return this.range() ?? [this.sel, this.sel];
+  }
+
+  private copySel(cut = false): void {
+    const [a, b] = this.rangeOrSel();
+    const c = copyRange(this.level, a, b);
+    if (!c) {
+      toast('0번 타일은 복사할 수 없어요 — 1번 타일부터 골라 주세요', 3000);
+      return;
+    }
+    this.clip = c;
+    if (cut) {
+      const r = deleteRange(this.level, a, b);
+      this.anchor = null;
+      this.commit(r.level, r.sel);
+      toast(`타일 ${c.angles.length}개 잘라냈어요 — 붙일 타일을 고르고 Ctrl+V`, 3000);
+    } else {
+      toast(`타일 ${c.angles.length}개 복사 (이벤트 ${c.actions.length}개) — 붙일 타일을 고르고 Ctrl+V`, 3000);
+      this.renderSide();
+    }
+  }
+
+  private pasteClip(): void {
+    if (!this.clip) {
+      toast('복사한 타일이 없어요 — 범위를 고르고 Ctrl+C', 3000);
+      return;
+    }
+    const r = pasteAfter(this.level, this.sel, this.clip);
+    this.anchor = r.from;
+    this.commit(r.level, r.to);
+    this.ensureVisible();
+    toast(`타일 ${r.from}~${r.to}에 붙였어요 — 되돌리기 Ctrl+Z`, 3000);
+  }
+
+  private deleteSel(): void {
+    const rg = this.range();
+    if (!rg) {
+      this.removeTile();
+      return;
+    }
+    const r = deleteRange(this.level, rg[0], rg[1]);
+    this.anchor = null;
+    this.commit(r.level, r.sel);
+    this.ensureVisible();
+  }
+
+  private mirrorSel(axis: 'h' | 'v'): void {
+    const [a, b] = this.rangeOrSel();
+    if (Math.max(a, b) < 1) return;
+    this.commit(mirrorRange(this.level, a, b, axis));
+    toast(`${axis === 'h' ? '좌우' : '상하'}로 뒤집었어요 (범위 안 박자는 그대로 — 회전 반전 자동) · 되돌리기 Ctrl+Z`, 3500);
+  }
+
+  private addToSel(type: ActionType): void {
+    const [a, b] = this.rangeOrSel();
+    this.commit(addToRange(this.level, a, b, (f) => defaultAction(type, f, this.chart.finish)));
+    toast(`타일 ${a}~${b}마다 ${ACTION_LABEL[type]} 넣었어요 (${b - a + 1}개)`, 3000);
   }
 
   private toggleAction(type: ActionType): void {
@@ -1345,84 +1552,200 @@ export class EditorScreen implements Screen {
 
   // ───────────────────────── DOM ─────────────────────────
 
+  /** 위쪽 메뉴 하나 (누르면 아래로 펼침, 항목을 누르거나 바깥을 누르면 닫힘) */
+  private menu(label: string, items: (HTMLElement | null)[]): HTMLElement {
+    const pop = h('div', { class: 'menu-pop' });
+    for (const it of items) if (it) pop.append(it);
+    pop.hidden = true;
+    const btn = h('button', { class: 'btn small menu-btn', 'aria-haspopup': 'true' }, `${label} ▾`);
+    const wrap = h('div', { class: 'ed-menu' }, btn, pop);
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = pop.hidden;
+      for (const p of document.querySelectorAll<HTMLElement>('.editor .menu-pop')) p.hidden = true;
+      pop.hidden = !open;
+    });
+    // 항목을 누르면 닫는다 (파일 고르기 창은 열린 뒤에)
+    pop.addEventListener('click', () => setTimeout(() => (pop.hidden = true), 0));
+    return wrap;
+  }
+
+  private item(label: string, fn: () => void, title = '', cls = ''): HTMLElement {
+    return h('button', { class: `menu-item ${cls}`, title, onclick: fn }, label);
+  }
+
   private buildDom(root: HTMLElement): void {
-    const pickLevel = fileButton('불러오기', { accept: PACKAGE_ACCEPT, multiple: true, cls: 'small' }, (f) => this.loadFiles(f));
-    const pickSong = fileButton('음원 선택 (음악·동영상)', { accept: SONG_OR_ZIP_ACCEPT, cls: 'small' }, (f) => this.loadSong(f));
-    const pickImg = fileButton('배경 이미지', { accept: 'image/*', cls: 'small' }, (f) => this.addImage(f));
+    const pickLevel = fileButton('불러오기 (zip·.adofai·폴더 파일)', { accept: PACKAGE_ACCEPT, multiple: true, cls: 'menu-item' }, (f) => this.loadFiles(f));
+    const pickSong = fileButton('음원 선택 (음악·동영상)', { accept: SONG_OR_ZIP_ACCEPT, cls: 'menu-item' }, (f) => this.loadSong(f));
+    const pickImg = fileButton('배경 이미지', { accept: 'image/*', cls: 'menu-item' }, (f) => this.addImage(f));
     this.info = h('div', { class: 'info' });
     this.recBadge = h('span', { class: 'rec-badge' });
     this.side = h('div', { class: 'ed-side' });
-    const bottom = h('div', { class: 'ed-bottom' }, this.wave.canvas);
-    root.append(
+    // 타임라인 높이: 위 가장자리를 끌어서 (기기에 기억)
+    const grip = h('div', { class: 'ed-grip', title: '끌어서 타임라인 높이 조절' });
+    const bottom = h('div', { class: 'ed-bottom' }, grip, this.wave.canvas);
+    const closeMenus = (e: Event) => {
+      if (!(e.target as HTMLElement).closest?.('.ed-menu')) for (const p of document.querySelectorAll<HTMLElement>('.editor .menu-pop')) p.hidden = true;
+    };
+    document.addEventListener('pointerdown', closeMenus);
+    this.offs.push(() => document.removeEventListener('pointerdown', closeMenus));
+    const ed = h(
+      'div',
+      { class: 'editor' },
       h(
         'div',
-        { class: 'editor' },
+        { class: 'ed-top' },
+        h('button', { class: 'btn small', onclick: () => show(new TitleScreen()) }, '← 타이틀'),
+        h('span', { class: 'title' }, '레벨 에디터'),
+        this.menu('파일', [
+          this.item('새로 만들기', () => void this.newLevel()),
+          pickLevel,
+          this.item('.orbit.json 저장 (Ctrl+S)', () => void this.saveJson()),
+          this.item('zip 내보내기', () => void this.exportZipFile()),
+        ]),
+        this.menu('음원·그림', [
+          pickSong,
+          this.item('동영상 → mp3', async () => {
+            const f = await openMp3Converter();
+            if (f) void this.loadSong([f]);
+          }),
+          pickImg,
+        ]),
+        this.menu('자동', [
+          this.item('음악 자동 생성', () => void this.generateSongLevel(), '음원에서 타일을 자동으로 만들어요'),
+          this.item('채보로 노래 만들기', () => void this.songFromChart(), '만든 맵의 타일 치는 순간에 맞춰 곡을 만들어 음원으로 넣어요 (장르 선택)'),
+        ]),
+        this.menu('공유', [
+          this.item('목록에 추가', () => this.addToLibrary(), '이 기기 레벨 목록에 넣어요'),
+          onlineAvailable()
+            ? this.item('영구 추가', () => void this.addPermanent(), "비밀번호 + 이름이 '-MAFD'로 끝나는 계정만 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요")
+            : null,
+        ]),
+        this.menu('보기', [
+          this.item('방향 패드 켜기/끄기', () => this.togglePad()),
+          this.item('단축키 안내 (?)', () => this.toggleHint()),
+          this.item('오른쪽 칸 숨기기/보이기', () => this.toggleSide()),
+          this.item('타임라인 높이 기본으로', () => this.setBottomH(null)),
+        ]),
+        h('span', { class: 'grow' }),
+        this.recBadge,
+        h('button', { class: 'btn small', onclick: () => this.undo(), title: '실행 취소 (Ctrl+Z)' }, '↶'),
+        h('button', { class: 'btn small', onclick: () => this.redo(), title: '다시 실행 (Ctrl+Y)' }, '↷'),
+        h('button', { class: 'btn small', title: '오른쪽 칸 숨기기/보이기', onclick: () => this.toggleSide() }, '▤'),
+        this.playtestBox(),
+      ),
+      (this.canvasEl = h(
+        'div',
+        { class: 'ed-canvas' },
+        this.info,
         h(
           'div',
-          { class: 'ed-top' },
-          h('button', { class: 'btn small', onclick: () => show(new TitleScreen()) }, '← 타이틀'),
-          h('span', { class: 'title' }, '레벨 에디터'),
-          h('button', { class: 'btn small', onclick: () => void this.newLevel() }, '새로 만들기'),
-          pickLevel,
-          h('button', { class: 'btn small', onclick: () => void this.saveJson() }, '.orbit.json 저장'),
-          h('button', { class: 'btn small', onclick: () => void this.exportZipFile() }, 'zip 내보내기'),
-          pickSong,
-          h('button', { class: 'btn small cool', onclick: () => void this.generateSongLevel() }, '음악 자동 생성'),
-          h(
-            'button',
-            {
-              class: 'btn small',
-              onclick: async () => {
-                const f = await openMp3Converter();
-                if (f) void this.loadSong([f]);
-              },
-            },
-            '동영상 → mp3',
-          ),
-          pickImg,
-          h('button', { class: 'btn small cool', title: '만든 맵의 타일 치는 순간에 맞춰 곡을 만들어 음원으로 넣어요 (장르 선택)', onclick: () => void this.songFromChart() }, '채보로 노래 만들기'),
-          h('button', { class: 'btn small', onclick: () => this.addToLibrary() }, '목록에 추가'),
-          onlineAvailable()
-            ? h('button', { class: 'btn small', title: "비밀번호 + 이름이 '-MAFD'로 끝나는 계정만 — 사이트에 들어오는 모든 사람의 레벨 목록에 계속 보여요", onclick: () => void this.addPermanent() }, '영구 추가')
-            : null,
-          h('span', { class: 'grow' }),
-          this.recBadge,
-          h('button', { class: 'btn small', onclick: () => this.undo(), title: 'Ctrl+Z' }, '↶'),
-          h('button', { class: 'btn small', onclick: () => this.redo(), title: 'Ctrl+Y' }, '↷'),
-          this.playtestBox(),
+          { class: 'zoom-ctl ui-interactive' },
+          h('button', { class: 'btn small', title: '확대 (+)', 'aria-label': '확대', onclick: () => this.zoomStep(1.25) }, '+'),
+          (this.zoomLabel = h('span', { class: 'zoom-val' }, '')),
+          h('button', { class: 'btn small', title: '축소 (−)', 'aria-label': '축소', onclick: () => this.zoomStep(0.8) }, '−'),
+          h('button', { class: 'btn small', title: '트랙 전체 보기 (0)', onclick: () => this.zoomFit() }, '전체'),
+          (this.padBtn = h('button', { class: 'btn small', title: '방향 패드 켜기/끄기', onclick: () => this.togglePad() }, '패드')),
         ),
-        (this.canvasEl = h(
-          'div',
-          { class: 'ed-canvas' },
-          this.info,
-          h(
-            'div',
-            { class: 'zoom-ctl ui-interactive' },
-            h('button', { class: 'btn small', title: '확대 (+)', 'aria-label': '확대', onclick: () => this.zoomStep(1.25) }, '+'),
-            (this.zoomLabel = h('span', { class: 'zoom-val' }, '')),
-            h('button', { class: 'btn small', title: '축소 (−)', 'aria-label': '축소', onclick: () => this.zoomStep(0.8) }, '−'),
-            h('button', { class: 'btn small', title: '트랙 전체 보기 (0)', onclick: () => this.zoomFit() }, '전체'),
-            h('button', { class: 'btn small', title: '방향 패드 보이기/숨기기', onclick: () => this.togglePad() }, '패드'),
-          ),
-          this.buildPad(),
-          h(
-            'div',
-            { class: 'hint' },
-            'D/W/A/S = 0°/90°/180°/270° · E/Q/Z/C = 45°/135°/225°/315° 타일 추가',
-            h('br'),
-            'Shift+방향키 = 15° 미세 조정 · ←/→ 선택 이동 · Backspace 삭제 · T 회전 반전',
-            h('br'),
-            'Ctrl+Z/Y 실행 취소/다시 실행 · Space 플레이테스트 · F 선택 타일로',
-            h('br'),
-            '줌: 마우스 휠 · 두 손가락 핀치 · +/− 키 · 0 전체 보기 · 드래그로 이동',
-          ),
-        )),
-        this.side,
-        bottom,
-      ),
+        this.buildPad(),
+        (this.hintEl = h('div', { class: 'hint ui-interactive' })),
+      )),
+      this.side,
+      bottom,
     );
+    this.rootEl = ed;
+    root.append(ed);
+    this.bindGrip(grip);
+    this.applyLayout();
+    this.renderHint();
     this.renderSide();
     requestAnimationFrame(() => this.wave.draw());
+  }
+
+  private padBtn: HTMLElement | null = null;
+  private lastRangeKey = '';
+  private hintEl: HTMLElement | null = null;
+
+  /** 단축키 안내: 접으면 작은 버튼만 (편집 화면을 가리지 않게) */
+  private renderHint(): void {
+    const el = this.hintEl;
+    if (!el) return;
+    el.innerHTML = '';
+    el.classList.toggle('open', this.hintOpen);
+    if (!this.hintOpen) {
+      el.append(h('button', { class: 'btn small', title: '단축키 안내 보기 (?)', onclick: () => this.toggleHint() }, '단축키 (?)'));
+      return;
+    }
+    el.append(
+      h('button', { class: 'btn small hint-close', title: '닫기 (?)', onclick: () => this.toggleHint() }, '✕'),
+      h('div', null, 'D/W/A/S = 0°/90°/180°/270° · E/Q/Z/C = 45°/135°/225°/315° 타일 추가'),
+      h('div', null, 'Shift+방향키 = 15° 미세 조정 · ←/→ 선택 이동 · Backspace 삭제 · T 회전 반전'),
+      h('div', null, 'Shift+Enter 범위 시작/풀기 · Shift+클릭 범위 · Esc 범위 풀기'),
+      h('div', null, 'Ctrl+C/X/V 복사·잘라내기·붙여넣기 (선택 타일 뒤에) · 범위에서 Backspace = 범위 지우기'),
+      h('div', null, 'Ctrl+Z/Y 실행 취소/다시 실행 · Space 플레이테스트 · F 선택 타일로 · ? 이 안내'),
+      h('div', null, '줌: 마우스 휠 · 두 손가락 핀치 · +/− 키 · 0 전체 보기 · 드래그로 이동'),
+    );
+  }
+
+  private toggleHint(): void {
+    this.hintOpen = !this.hintOpen;
+    saveFlag('orbit.editor.hint', this.hintOpen);
+    this.renderHint();
+  }
+
+  private toggleSide(): void {
+    this.sideHidden = !this.sideHidden;
+    saveFlag('orbit.editor.sideHidden', this.sideHidden);
+    this.applyLayout();
+  }
+
+  /** 오른쪽 칸 숨김·타임라인 높이·패드 버튼 표시를 화면에 반영 */
+  private applyLayout(): void {
+    const ed = this.rootEl;
+    if (!ed) return;
+    ed.classList.toggle('side-hidden', this.sideHidden);
+    let hpx: number | null = null;
+    try {
+      const v = Number(localStorage.getItem('orbit.editor.bottomH'));
+      if (v > 0) hpx = v;
+    } catch {
+      /* 무시 */
+    }
+    if (hpx) ed.style.setProperty('--ed-bottom-h', `${Math.round(hpx)}px`);
+    else ed.style.removeProperty('--ed-bottom-h');
+    this.padBtn?.classList.toggle('on', this.padVisible);
+    if (this.padBtn) this.padBtn.textContent = this.padVisible ? '패드 끄기' : '패드 켜기';
+    requestAnimationFrame(() => this.wave.draw());
+  }
+
+  private setBottomH(px: number | null): void {
+    saveFlag('orbit.editor.bottomH', px === null ? '' : String(Math.round(px)));
+    this.applyLayout();
+  }
+
+  /** 타임라인 위 가장자리를 끌어 높이 조절 (마우스·터치) */
+  private bindGrip(grip: HTMLElement): void {
+    let start: { y: number; h: number } | null = null;
+    grip.addEventListener('pointerdown', (e) => {
+      const b = grip.parentElement!.getBoundingClientRect();
+      start = { y: e.clientY, h: b.height };
+      grip.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    grip.addEventListener('pointermove', (e) => {
+      if (!start) return;
+      const hpx = Math.max(60, Math.min(window.innerHeight * 0.6, start.h - (e.clientY - start.y)));
+      this.rootEl?.style.setProperty('--ed-bottom-h', `${Math.round(hpx)}px`);
+      this.wave.draw();
+    });
+    const end = () => {
+      if (!start) return;
+      start = null;
+      const b = grip.parentElement!.getBoundingClientRect();
+      this.setBottomH(b.height);
+    };
+    grip.addEventListener('pointerup', end);
+    grip.addEventListener('pointercancel', end);
   }
 
   private renderSide(): void {
@@ -1430,7 +1753,44 @@ export class EditorScreen implements Screen {
     if (!side) return;
     const scroll = side.scrollTop;
     side.innerHTML = '';
-    side.append(this.tileSection(), this.musicSection(), this.toolsSection(), this.levelSection());
+    // 타일을 바꾸면 펼친 이벤트는 비운다 (이벤트 번호가 타일마다 달라서)
+    if (this.expandedTile !== this.sel) {
+      this.expanded.clear();
+      this.collapsed.clear();
+      this.expandedTile = this.sel;
+      this.evFilter = '';
+    }
+    const rg = this.range();
+    const tabs = h(
+      'div',
+      { class: 'ed-tabs' },
+      ...SIDE_TABS.map((t) =>
+        h(
+          'button',
+          {
+            class: `ed-tab${t === this.tab ? ' on' : ''}`,
+            onclick: () => {
+              this.tab = t;
+              saveFlag('orbit.editor.tab', t);
+              this.side.scrollTop = 0;
+              this.renderSide();
+            },
+          },
+          t === 'range' && rg ? `범위 ${rg[0]}~${rg[1]}` : TAB_LABEL[t],
+        ),
+      ),
+    );
+    const body =
+      this.tab === 'tile'
+        ? this.tileSection()
+        : this.tab === 'range'
+          ? this.rangeSection()
+          : this.tab === 'music'
+            ? this.musicSection()
+            : this.tab === 'tools'
+              ? this.toolsSection()
+              : this.levelSection();
+    side.append(tabs, body);
     side.scrollTop = scroll;
   }
 
@@ -1447,11 +1807,62 @@ export class EditorScreen implements Screen {
         if (Number.isFinite(v)) this.setAngle(v);
       },
     });
-    const events = this.level.actions
-      .map((a, i) => ({ a, i }))
-      .filter(({ a }) => a.floor === this.sel)
-      .map(({ a, i }) => this.eventEditor(a, i));
+    const all = this.level.actions.map((a, i) => ({ a, i })).filter(({ a }) => a.floor === this.sel);
+    const q = this.evFilter.trim().toLowerCase();
+    const shown = q ? all.filter(({ a }) => ACTION_LABEL[a.type].toLowerCase().includes(q) || a.type.toLowerCase().includes(q)) : all;
+    // 이벤트가 하나뿐이면 펼쳐서, 여럿이면 한 줄씩 접어서 (누르면 펼침)
+    const events = shown.map(({ a, i }) => this.eventEditor(a, i, this.expanded.has(i) || (all.length <= 1 && !this.collapsed.has(i))));
     const typeSel = h('select', null, ...ACTION_TYPES.map((t) => h('option', { value: t }, `${ACTION_LABEL[t]} (${t})`)));
+    const quick = h(
+      'div',
+      { class: 'quick-ev' },
+      ...QUICK_EVENTS.map(([t, icon]) =>
+        h(
+          'button',
+          { class: 'btn small', title: `${ACTION_LABEL[t]} 넣기${t === 'Twirl' ? ' (있으면 빼기, T)' : ''}`, onclick: () => this.quickAdd(t) },
+          h('span', { class: 'qi' }, icon),
+          h('span', { class: 'ql' }, ACTION_LABEL[t].replace(' 변경', '').replace('화면 ', '')),
+        ),
+      ),
+    );
+    const filterRow =
+      all.length > 3
+        ? h(
+            'div',
+            { class: 'row', style: 'gap:6px;flex-wrap:nowrap' },
+            (() => {
+              const f = h('input', {
+                type: 'search',
+                placeholder: `이벤트 ${all.length}개 중 찾기`,
+                value: this.evFilter,
+                oninput: () => {
+                  this.evFilter = f.value;
+                  const pos = f.selectionStart;
+                  this.renderSide();
+                  const nf = this.side.querySelector<HTMLInputElement>('.ev-filter');
+                  nf?.focus();
+                  if (nf && pos !== null) nf.setSelectionRange(pos, pos);
+                },
+              }) as HTMLInputElement;
+              f.classList.add('ev-filter', 'grow');
+              return f;
+            })(),
+            h(
+              'button',
+              {
+                class: 'btn small',
+                onclick: () => {
+                  const open = all.every(({ i }) => this.expanded.has(i));
+                  this.expanded.clear();
+                  this.collapsed.clear();
+                  if (!open) for (const { i } of all) this.expanded.add(i);
+                  this.renderSide();
+                },
+              },
+              all.every(({ i }) => this.expanded.has(i)) ? '모두 접기' : '모두 펼치기',
+            ),
+          )
+        : null;
     return h(
       'div',
       { class: 'col' },
@@ -1466,7 +1877,10 @@ export class EditorScreen implements Screen {
         h('label', null, 'BPM / 시각'),
         h('span', null, `${+tile.bpm.toFixed(3)} · ${tile.time.toFixed(3)}s`),
       ),
+      quick,
+      filterRow,
       ...events,
+      q && !shown.length ? h('div', { class: 'dim', style: 'font-size:12px' }, '찾는 이벤트가 없어요') : null,
       h(
         'div',
         { class: 'row' },
@@ -1475,7 +1889,7 @@ export class EditorScreen implements Screen {
           'button',
           {
             class: 'btn small',
-            onclick: () => this.commit(addAction(this.level, defaultAction(typeSel.value as ActionType, this.sel, this.chart.finish))),
+            onclick: () => this.quickAdd(typeSel.value as ActionType, false),
           },
           '이벤트 추가',
         ),
@@ -1483,7 +1897,81 @@ export class EditorScreen implements Screen {
     );
   }
 
-  private eventEditor(a: Action, index: number): HTMLElement {
+  /** 이벤트 넣기 (빠른 버튼·목록 공용) — 넣은 이벤트는 펼쳐서 바로 고칠 수 있게. 회전 반전은 있으면 뺀다 */
+  private quickAdd(type: ActionType, toggleTwirl = true): void {
+    if (type === 'Twirl' && toggleTwirl) {
+      this.toggleAction('Twirl');
+      return;
+    }
+    this.commit(addAction(this.level, defaultAction(type, this.sel, this.chart.finish)));
+    this.expanded.add(this.level.actions.length - 1);
+    this.renderSide();
+  }
+
+  /** 범위 탭: n~m 정하기(태블릿은 번호 칸·'선택 타일로'로) + 복사·붙여넣기·지우기·뒤집기·이벤트 넣기 */
+  private rangeSection(): HTMLElement {
+    const rg = this.range();
+    const num = (v: number | '', ph: string) => h('input', { type: 'number', min: 0, max: this.chart.finish, value: v, placeholder: ph, style: 'width:6.5em' }) as HTMLInputElement;
+    const from = num(rg ? rg[0] : '', '시작');
+    const to = num(rg ? rg[1] : '', '끝');
+    const pick = (el: HTMLInputElement) => h('button', { class: 'btn small', title: '지금 선택한 타일 번호를 넣어요', onclick: () => (el.value = String(this.sel)) }, '선택 타일로');
+    const apply = () => {
+      const f = Number(from.value);
+      const t = Number(to.value);
+      if (from.value.trim() === '' || to.value.trim() === '' || !Number.isFinite(f) || !Number.isFinite(t)) {
+        toast('시작·끝 타일 번호를 넣어 주세요', 2500);
+        return;
+      }
+      this.setRange(f, t);
+      this.ensureVisible();
+    };
+    const typeSel = h('select', null, ...ACTION_TYPES.map((t) => h('option', { value: t }, `${ACTION_LABEL[t]} (${t})`))) as HTMLSelectElement;
+    const [a, b] = this.rangeOrSel();
+    const what = rg ? `타일 ${a}~${b} (${b - a + 1}개)` : `선택 타일 ${a} 하나 (범위 없음)`;
+    const btn = (label: string, title: string, fn: () => void, cls = '') => h('button', { class: `btn small ${cls}`, title, onclick: fn }, label);
+    return h(
+      'div',
+      { class: 'col' },
+      h('h3', null, '선택 범위'),
+      h('div', { class: rg ? '' : 'dim', style: 'font-size:13px' }, what),
+      h(
+        'div',
+        { class: 'dim', style: 'font-size:12px;line-height:1.6' },
+        'Shift+Enter로 범위 시작 → 방향키·클릭으로 끝 타일로 이동 (Shift+클릭도 돼요). 풀기는 Esc. 아래 칸에 번호를 넣어도 돼요.',
+      ),
+      h(
+        'div',
+        { class: 'form' },
+        h('label', null, '시작 타일'),
+        h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, from, pick(from)),
+        h('label', null, '끝 타일'),
+        h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, to, pick(to)),
+        h('label', null, ''),
+        h(
+          'div',
+          { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+          btn('범위 정하기', '시작~끝 타일을 범위로', apply, 'primary'),
+          rg ? btn('범위 풀기 (Esc)', '', () => this.clearRange()) : btn('지금 타일부터 (Shift+Enter)', '지금 타일을 범위 시작으로', () => this.toggleAnchor()),
+        ),
+      ),
+      h('h3', null, '편집'),
+      h(
+        'div',
+        { class: 'range-ops' },
+        btn('복사 (Ctrl+C)', '범위 타일의 모양·이벤트를 복사', () => this.copySel()),
+        btn('잘라내기 (Ctrl+X)', '복사하고 지우기', () => this.copySel(true)),
+        btn(this.clip ? `붙여넣기 (Ctrl+V) · ${this.clip.angles.length}개` : '붙여넣기 (Ctrl+V)', '선택 타일 뒤에 복사한 타일을 끼워요', () => this.pasteClip()),
+        btn('지우기 (Backspace)', '범위 타일과 그 이벤트를 지워요', () => this.deleteSel(), 'danger'),
+        btn('좌우 뒤집기', '모양을 좌우로 뒤집어요 (박자 그대로 — 회전 반전 자동)', () => this.mirrorSel('h')),
+        btn('상하 뒤집기', '모양을 위아래로 뒤집어요 (박자 그대로 — 회전 반전 자동)', () => this.mirrorSel('v')),
+      ),
+      h('h3', null, '범위 타일마다 이벤트 넣기'),
+      h('div', { class: 'row', style: 'gap:6px;flex-wrap:nowrap' }, h('div', { class: 'grow' }, typeSel), btn('넣기', '범위 안 타일마다 하나씩', () => this.addToSel(typeSel.value as ActionType))),
+      h('div', { class: 'dim', style: 'font-size:12px' }, "범위로 하는 도구: '도구' 탭의 마법진 정박·카메라 계속 회전은 칸을 비우면 이 범위를 써요."),
+    );
+  }
+
+  private eventEditor(a: Action, index: number, open = true): HTMLElement {
     const fields = SCHEMA[a.type];
     const update = (k: string, v: unknown) => {
       const next = { ...a } as Record<string, unknown>;
@@ -1492,17 +1980,49 @@ export class EditorScreen implements Screen {
       this.commit(replaceAction(this.level, index, next as unknown as Action));
     };
     const rec = a as unknown as Record<string, unknown>;
-    const inputs = fields.map((f) => [h('label', null, f.label), this.fieldInput(f, rec[f.k], (v) => update(f.k, v))]).flat();
+    const canOpen = fields.length > 0;
+    const inputs = open && canOpen ? fields.map((f) => [h('label', null, f.label), this.fieldInput(f, rec[f.k], (v) => update(f.k, v))]).flat() : [];
+    const toggle = () => {
+      if (!canOpen) return;
+      if (open) {
+        this.expanded.delete(index);
+        this.collapsed.add(index);
+      } else {
+        this.expanded.add(index);
+        this.collapsed.delete(index);
+      }
+      this.renderSide();
+    };
+    const sum = open ? '' : eventSummary(a);
     return h(
       'div',
-      { class: 'ev' },
+      { class: `ev${open ? ' open' : ''}` },
       h(
         'div',
-        { class: 'head' },
-        h('span', { class: 'grow' }, `${ACTION_LABEL[a.type]}`, h('span', { class: 'dim', style: 'font-weight:400' }, ` ${a.type}`)),
-        h('button', { class: 'btn small danger', onclick: () => this.commit(removeAction(this.level, index)) }, '삭제'),
+        { class: 'head', onclick: toggle, title: canOpen ? (open ? '접기' : '펼쳐서 고치기') : '' },
+        canOpen ? h('span', { class: 'caret' }, open ? '▾' : '▸') : null,
+        h(
+          'span',
+          { class: 'grow' },
+          `${ACTION_LABEL[a.type]}`,
+          h('span', { class: 'dim', style: 'font-weight:400' }, ` ${a.type}`),
+          sum ? h('div', { class: 'ev-sum' }, sum) : null,
+        ),
+        h(
+          'button',
+          {
+            class: 'btn small danger',
+            onclick: (e: Event) => {
+              e.stopPropagation();
+              this.expanded.clear();
+              this.collapsed.clear();
+              this.commit(removeAction(this.level, index));
+            },
+          },
+          '삭제',
+        ),
       ),
-      fields.length ? h('div', { class: 'form' }, ...inputs) : null,
+      inputs.length ? h('div', { class: 'form' }, ...inputs) : null,
     );
   }
 
@@ -1734,8 +2254,8 @@ export class EditorScreen implements Screen {
   /** 카메라 계속 회전 (원작처럼): n번 타일부터 m번 타일까지 p도를 일정한 속도로 */
   private spinRows(): HTMLElement[] {
     const intOrNull = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
-    const from = h('input', { type: 'number', min: 0, value: this.spinFrom ?? '', placeholder: '선택', style: 'width:6.5em', onchange: () => (this.spinFrom = intOrNull(from.value)) });
-    const to = h('input', { type: 'number', min: 0, value: this.spinTo ?? '', placeholder: '끝까지', style: 'width:6.5em', onchange: () => (this.spinTo = intOrNull(to.value)) });
+    const from = h('input', { type: 'number', min: 0, value: this.spinFrom ?? '', placeholder: this.range() ? `범위 ${this.range()![0]}` : '선택', style: 'width:6.5em', onchange: () => (this.spinFrom = intOrNull(from.value)) });
+    const to = h('input', { type: 'number', min: 0, value: this.spinTo ?? '', placeholder: this.range() ? `범위 ${this.range()![1]}` : '끝까지', style: 'width:6.5em', onchange: () => (this.spinTo = intOrNull(to.value)) });
     const pick = (el: HTMLInputElement, set: (v: number) => void) =>
       h('button', { class: 'btn small', title: '지금 선택한 타일 번호를 넣어요', onclick: () => (set(this.sel), (el.value = String(this.sel))) }, '선택 타일로');
     const deg = h('input', {
@@ -1752,8 +2272,9 @@ export class EditorScreen implements Screen {
         class: 'btn small primary',
         title: 'n번 타일에 카메라 이벤트(회전·길이·linear)를 넣어요 (Ctrl+Z로 되돌리기)',
         onclick: () => {
-          const a = this.spinFrom ?? this.sel;
-          const b = this.spinTo ?? this.chart.finish;
+          const rg = this.range();
+          const a = this.spinFrom ?? rg?.[0] ?? this.sel;
+          const b = this.spinTo ?? rg?.[1] ?? this.chart.finish;
           const r = spinCamera(this.level, a, b, this.spinDeg);
           if (!r) {
             toast('돌릴 수 없어요 — n·m 타일 번호(n < m)와 각도를 확인해 주세요', 3500);
@@ -1779,8 +2300,8 @@ export class EditorScreen implements Screen {
 
   private fitRhythmRows(): HTMLElement[] {
     const intOrNull = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
-    const from = h('input', { type: 'number', min: 0, value: this.fitFrom ?? '', placeholder: '선택', style: 'width:6.5em', onchange: () => (this.fitFrom = intOrNull(from.value)) });
-    const to = h('input', { type: 'number', min: 0, value: this.fitTo ?? '', placeholder: '끝까지', style: 'width:6.5em', onchange: () => (this.fitTo = intOrNull(to.value)) });
+    const from = h('input', { type: 'number', min: 0, value: this.fitFrom ?? '', placeholder: this.range() ? `범위 ${this.range()![0]}` : '선택', style: 'width:6.5em', onchange: () => (this.fitFrom = intOrNull(from.value)) });
+    const to = h('input', { type: 'number', min: 0, value: this.fitTo ?? '', placeholder: this.range() ? `범위 ${this.range()![1]}` : '끝까지', style: 'width:6.5em', onchange: () => (this.fitTo = intOrNull(to.value)) });
     const pick = (which: 'from' | 'to') =>
       h(
         'button',
@@ -1826,8 +2347,9 @@ export class EditorScreen implements Screen {
         class: 'btn small primary',
         title: 'n번부터 m번 타일까지 타일마다 속도 변경(BPM)을 넣어, 각도가 제각각이어도 곧은 길을 정박으로 치듯 쳐지게 해요 (Ctrl+Z로 되돌리기)',
         onclick: () => {
-          const a = this.fitFrom ?? this.sel;
-          const b = this.fitTo ?? this.chart.finish;
+          const rg = this.range();
+          const a = this.fitFrom ?? rg?.[0] ?? this.sel;
+          const b = this.fitTo ?? rg?.[1] ?? this.chart.finish;
           const r = fitRhythm(this.level, a, b, this.fitBeats, this.fitBpm || undefined);
           if (r.changed === 0) {
             toast('맞출 타일이 없어요 — n·m 타일 번호를 확인해 주세요', 3500);
@@ -1986,6 +2508,7 @@ export class EditorScreen implements Screen {
       now: performance.now(),
       view: stage.viewRect(),
       selected: this.sel,
+      range: this.range(),
       showBeats: stage.camera.zoom > 0.35,
     });
     stage.frame(0, 0);
@@ -2014,6 +2537,16 @@ export class EditorScreen implements Screen {
       if (this.zoomLabel.textContent !== z) this.zoomLabel.textContent = z;
     }
     const out = this.sel < this.level.path.length ? `${+normDeg(this.level.path[this.sel]).toFixed(2)}°` : '—';
-    this.info.textContent = `타일 ${this.sel} / ${this.chart.finish} · 방향 ${out} · ${fmtBeats(tile.beats)}박 · ${+tile.bpm.toFixed(2)} BPM · ${tile.time.toFixed(3)}s`;
+    const rg = this.range();
+    const txt = `타일 ${this.sel} / ${this.chart.finish} · 방향 ${out} · ${fmtBeats(tile.beats)}박 · ${+tile.bpm.toFixed(2)} BPM · ${tile.time.toFixed(3)}s${rg ? ` · 범위 ${rg[0]}~${rg[1]} (${rg[1] - rg[0] + 1}개)` : ''}`;
+    if (this.info.textContent !== txt) this.info.textContent = txt;
+    // 범위 탭 제목도 범위를 따라간다 (방향키로 끝을 옮길 때)
+    if (this.tab === 'range' || rg) {
+      const key = rg ? `${rg[0]}-${rg[1]}` : '';
+      if (key !== this.lastRangeKey) {
+        this.lastRangeKey = key;
+        this.renderSide();
+      }
+    }
   }
 }

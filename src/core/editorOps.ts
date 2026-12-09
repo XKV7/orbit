@@ -262,3 +262,138 @@ export function spinCamera(level: LevelData, from: number, to: number, degrees: 
   const lv = addAction(level, { floor: a, type: 'Camera', rotation: to2, duration: Math.round(beats * 1e6) / 1e6, ease: 'linear' });
   return { level: lv, from: rot, to: to2, beats };
 }
+
+// ───────────── 범위 편집 (여러 타일 선택: 복사·붙여넣기·지우기·뒤집기·이벤트 넣기) ─────────────
+
+const RANGED = (a: Action): a is Extract<Action, { from: number; to: number }> =>
+  a.type === 'RecolorTrack' || a.type === 'MoveTrack' || a.type === 'TrackBase';
+
+/** 복사한 타일 묶음: 각 타일로 들어오는 방향(각도)과, 묶음 첫 타일 기준 번호로 옮긴 이벤트 */
+export interface TileClip {
+  angles: number[];
+  actions: Action[];
+  /** 복사한 첫 타일 바로 앞 타일의 공전 방향 — 붙일 자리 방향이 다르면 회전 반전으로 맞춘다 (박자 그대로) */
+  dir: Dir;
+}
+
+function toggleTwirl(lv: LevelData, f: number): void {
+  if (f < 0 || f > lv.path.length) return;
+  const i = lv.actions.findIndex((a) => a.floor === f && a.type === 'Twirl');
+  if (i >= 0) lv.actions.splice(i, 1);
+  else lv.actions.push({ floor: f, type: 'Twirl' } as Action);
+}
+
+/** 범위 [from, to] 정리: 0번 타일은 들어오는 방향이 없어 1번부터, 끝은 도착 타일까지 */
+export function clampRange(level: LevelData, from: number, to: number): [number, number] | null {
+  const lo = Math.max(1, Math.min(from, to));
+  const hi = Math.min(level.path.length, Math.max(from, to));
+  return lo <= hi ? [lo, hi] : null;
+}
+
+/** 타일 from~to 복사: 그 타일들로 들어오는 각도(path[i-1])와 그 타일들의 이벤트 */
+export function copyRange(level: LevelData, from: number, to: number): TileClip | null {
+  const r = clampRange(level, from, to);
+  if (!r) return null;
+  const [lo, hi] = r;
+  const angles = level.path.slice(lo - 1, hi);
+  const actions = level.actions
+    .filter((a) => a.floor >= lo && a.floor <= hi)
+    .map((a) => {
+      const c = JSON.parse(JSON.stringify(a)) as Action;
+      c.floor -= lo;
+      if (RANGED(c)) {
+        c.from = Math.max(0, c.from - lo);
+        c.to = Math.max(c.from, c.to - lo);
+      }
+      return c;
+    });
+  return { angles, actions, dir: compileChart(level).tiles[lo - 1].dir };
+}
+
+/** 각 타일 번호 x > pivot 를 k만큼 민다 (범위 이벤트의 from·to 포함) */
+function shiftAll(lv: LevelData, pivot: number, k: number): void {
+  for (const a of lv.actions) {
+    if (a.floor > pivot) a.floor += k;
+    if (RANGED(a)) {
+      if (a.from > pivot) a.from += k;
+      if (a.to > pivot) a.to += k;
+    }
+  }
+}
+
+/** 선택 타일 sel 뒤에 복사한 타일 묶음을 끼운다. 반환: 새 레벨과 붙인 범위 */
+export function pasteAfter(level: LevelData, sel: number, clip: TileClip): { level: LevelData; from: number; to: number } {
+  const lv = cloneLevel(level);
+  const k = clip.angles.length;
+  const at = Math.min(sel, lv.path.length);
+  lv.path.splice(at, 0, ...clip.angles.map(normDeg));
+  shiftAll(lv, at, k);
+  for (const a of clip.actions) {
+    const c = JSON.parse(JSON.stringify(a)) as Action;
+    c.floor += at + 1;
+    if (RANGED(c)) {
+      c.from += at + 1;
+      c.to += at + 1;
+    }
+    lv.actions.push(c);
+  }
+  // 붙인 자리 앞 공전 방향이 복사한 곳과 다르면 붙인 구간만 반대로 돌게 (뒤는 원래 방향)
+  const before = compileChart(level).tiles[at].dir;
+  if (before !== clip.dir) toggleTwirl(lv, at + 1);
+  // 붙인 구간이 끝난 뒤 (예전 다음 타일)는 붙이기 전과 같은 방향으로
+  if (at + k + 1 <= lv.path.length && compileChart(lv).tiles[at + k].dir !== before) toggleTwirl(lv, at + k + 1);
+  return { level: lv, from: at + 1, to: at + k };
+}
+
+/** 타일 from~to 지우기 (0번 타일은 남김). 반환: 새 레벨과 선택할 타일 */
+export function deleteRange(level: LevelData, from: number, to: number): { level: LevelData; sel: number } {
+  const r = clampRange(level, from, to);
+  if (!r) return { level, sel: Math.max(0, Math.min(from, to)) };
+  let [lo, hi] = r;
+  // 도착 타일까지 지우면 길이 하나도 안 남지 않게 (타일 하나는 남긴다)
+  if (hi - lo + 1 >= level.path.length) lo = Math.max(lo, hi - level.path.length + 2);
+  if (lo > hi) return { level, sel: from };
+  const k = hi - lo + 1;
+  const lv = cloneLevel(level);
+  lv.path.splice(lo - 1, k);
+  lv.actions = lv.actions.filter((a) => a.floor < lo || a.floor > hi);
+  for (const a of lv.actions) {
+    if (a.floor > hi) a.floor -= k;
+    if (RANGED(a)) {
+      const m = (x: number) => (x > hi ? x - k : x >= lo ? lo - 1 : x);
+      a.from = Math.max(0, m(a.from));
+      a.to = Math.max(a.from, m(a.to));
+    }
+  }
+  const n = lv.path.length;
+  lv.actions = lv.actions.filter((a) => a.floor <= n);
+  return { level: lv, sel: lo - 1 };
+}
+
+/**
+ * 타일 from~to 모양 뒤집기 (좌우: 180° − 각도, 상하: −각도).
+ * 거울에 비친 길은 공전 방향이 반대여야 박자가 같으므로, 범위 첫 타일과 끝 타일에서 회전 방향을 뒤집는다 (Twirl 넣기/빼기).
+ * 범위 첫 타일 앞·끝 타일은 한쪽 각도만 뒤집혀 길이가 바뀔 수 있다 (이어지는 곳).
+ */
+export function mirrorRange(level: LevelData, from: number, to: number, axis: 'h' | 'v'): LevelData {
+  const r = clampRange(level, from, to);
+  if (!r) return level;
+  const [lo, hi] = r;
+  const lv = cloneLevel(level);
+  // 범위 타일로 들어오는 각도 (lo-1 .. hi-1) — 범위 안 타일은 들어오고 나가는 각도가 모두 뒤집힌다
+  for (let i = lo - 1; i <= hi - 1; i++) lv.path[i] = normDeg(axis === 'h' ? 180 - lv.path[i] : -lv.path[i]);
+  const toggle = (f: number) => toggleTwirl(lv, f);
+  // 타일 lo~hi-1은 공전 방향 반대로 (박자 그대로), hi부터 원래 방향
+  toggle(lo);
+  toggle(hi);
+  return lv;
+}
+
+/** 타일 from~to 각각에 같은 이벤트 넣기 (make가 타일 번호마다 새 이벤트를 만든다) */
+export function addToRange(level: LevelData, from: number, to: number, make: (floor: number) => Action): LevelData {
+  const lo = Math.max(0, Math.min(from, to));
+  const hi = Math.min(level.path.length, Math.max(from, to));
+  const lv = cloneLevel(level);
+  for (let f = lo; f <= hi; f++) lv.actions.push(make(f));
+  return lv;
+}
