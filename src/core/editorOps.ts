@@ -389,6 +389,19 @@ export function mirrorRange(level: LevelData, from: number, to: number, axis: 'h
   return lv;
 }
 
+/**
+ * 타일 from~to 모양을 통째로 돌리기 (+ = 반시계, 도 단위): 범위 타일로 들어오는 각도에 모두 같은 각을 더한다.
+ * 범위 안 타일끼리 꺾이는 각은 그대로라 박자도 그대로. 범위 첫 타일 앞·끝 타일(이어지는 곳)은 길이가 바뀔 수 있다.
+ */
+export function rotateRange(level: LevelData, from: number, to: number, degrees: number): LevelData {
+  const r = clampRange(level, from, to);
+  if (!r || !Number.isFinite(degrees) || degrees % 360 === 0) return level;
+  const [lo, hi] = r;
+  const lv = cloneLevel(level);
+  for (let i = lo - 1; i <= hi - 1; i++) lv.path[i] = normDeg(lv.path[i] + degrees);
+  return lv;
+}
+
 /** 타일 from~to 각각에 같은 이벤트 넣기 (make가 타일 번호마다 새 이벤트를 만든다) */
 export function addToRange(level: LevelData, from: number, to: number, make: (floor: number) => Action): LevelData {
   const lo = Math.max(0, Math.min(from, to));
