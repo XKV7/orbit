@@ -259,3 +259,5 @@ table.rank tr.me td { color: var(--warm); font-weight: 600; }
 .ed-bottom .ed-grip { position: absolute; left: 0; right: 0; top: -5px; height: 10px; cursor: ns-resize; z-index: 3; touch-action: none; }
 .ed-bottom .ed-grip::after { content: ''; position: absolute; left: 50%; top: 3px; width: 44px; height: 4px; margin-left: -22px; border-radius: 2px; background: var(--line); }
 .ed-canvas .zoom-ctl .btn.on { background: #34406a; }
+.ed-side .clip-item { display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; }
+.ed-side .clip-item .clip-name { font-weight: 700; font-size: 13px; overflow-wrap: anywhere; }

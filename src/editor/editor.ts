@@ -60,7 +60,8 @@ import {
 import { loadEditorFiles, loadEditorLevel, saveEditorFiles, saveEditorLevel } from '../levels/store';
 import { stage } from '../render/stage';
 import { fmtBeats, TrackView } from '../render/track';
-import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, show, toast, warnIfHuge, type Screen } from '../ui/dom';
+import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, promptBox, show, toast, warnIfHuge, type Screen } from '../ui/dom';
+import { CLIP_FILE_EXT, clipsFromText, clipsToText, newClipId, validSaved, type SavedClip } from '../core/clips';
 import { deviceOffsetMs } from '../audio/device';
 import { PlayScreen } from '../ui/play';
 import { openSongGenerator } from '../ui/songgen';
@@ -193,6 +194,25 @@ function saveFlag(key: string, v: boolean | string): void {
     localStorage.setItem(key, typeof v === 'string' ? v : v ? '1' : '0');
   } catch {
     /* 무시 */
+  }
+}
+
+const CLIPS_KEY = 'orbit.editor.clips.v1';
+/** 보관함 (복사한 타일 묶음) — 기기에 저장, 어느 레벨에서든 불러온다 */
+function loadClips(): SavedClip[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(CLIPS_KEY) ?? '[]') as unknown;
+    return Array.isArray(v) ? v.map(validSaved).filter((c): c is SavedClip => !!c) : [];
+  } catch {
+    return [];
+  }
+}
+function storeClips(list: SavedClip[]): boolean {
+  try {
+    localStorage.setItem(CLIPS_KEY, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -1012,6 +1032,122 @@ export class EditorScreen implements Screen {
     this.commit(next);
     this.ensureVisible();
     toast(`타일 ${Math.max(1, Math.min(a, b))}~${Math.max(a, b)}: ${deg > 0 ? '반시계' : '시계'} ${Math.abs(deg)}° 돌렸어요 (범위 안 박자 그대로) · 되돌리기 Ctrl+Z`, 3000);
+  }
+
+  // ───────────── 보관함 (복사한 타일 묶음을 저장해 다른 레벨에서도) ─────────────
+
+  private clips: SavedClip[] = loadClips();
+
+  private async saveClip(): Promise<void> {
+    // 복사한 게 없으면 지금 범위를 복사해서 저장
+    if (!this.clip || this.range()) {
+      const [a, b] = this.rangeOrSel();
+      const c = copyRange(this.level, a, b);
+      if (!c) {
+        toast('저장할 타일이 없어요 — 1번 타일부터 범위를 골라 주세요', 3000);
+        return;
+      }
+      this.clip = c;
+    }
+    const clip = this.clip;
+    const name = await promptBox('보관함에 저장', `타일 ${clip.angles.length}개 · 이벤트 ${clip.actions.length}개 — 이름을 정해 주세요`, `패턴 ${this.clips.length + 1}`, '저장');
+    if (!name) return;
+    const next = [{ id: newClipId(), name, at: Date.now(), clip: JSON.parse(JSON.stringify(clip)) as TileClip }, ...this.clips];
+    if (!storeClips(next)) {
+      toast('기기 저장 공간이 모자라 저장하지 못했어요 — 안 쓰는 묶음을 지우거나 파일로 내보내 주세요', 4500);
+      return;
+    }
+    this.clips = next;
+    toast(`보관함에 '${name}' 저장 — 다른 레벨에서도 범위 탭에서 불러올 수 있어요`, 3500);
+    this.renderSide();
+  }
+
+  private pasteSaved(c: SavedClip): void {
+    this.clip = JSON.parse(JSON.stringify(c.clip)) as TileClip;
+    this.pasteClip();
+  }
+
+  private async renameClip(c: SavedClip): Promise<void> {
+    const name = await promptBox('이름 바꾸기', '', c.name, '바꾸기');
+    if (!name) return;
+    const next = this.clips.map((x) => (x.id === c.id ? { ...x, name } : x));
+    if (storeClips(next)) this.clips = next;
+    this.renderSide();
+  }
+
+  private async deleteClip(c: SavedClip): Promise<void> {
+    if (!(await confirmBox('보관함에서 지우기', `'${c.name}'을(를) 지울까요?`, '지우기'))) return;
+    const next = this.clips.filter((x) => x.id !== c.id);
+    if (storeClips(next)) this.clips = next;
+    this.renderSide();
+  }
+
+  private async exportClips(): Promise<void> {
+    if (!this.clips.length) return;
+    const r = await download(`orbit-library${CLIP_FILE_EXT}`, clipsToText(this.clips), 'application/json');
+    this.reportSave(r);
+  }
+
+  private async importClips(files: File[]): Promise<void> {
+    const f = files[0];
+    if (!f) return;
+    let list: SavedClip[] | null = null;
+    try {
+      list = clipsFromText(await f.text());
+    } catch (e) {
+      await alertBox('파일을 읽지 못했어요', fileReadError(e, f.name));
+      return;
+    }
+    if (!list) {
+      toast('보관함 파일이 아니에요 (.orbit-clips.json)', 3500);
+      return;
+    }
+    // 같은 id는 새 것으로 바꿔 넣는다
+    const ids = new Set(list.map((c) => c.id));
+    const next = [...list, ...this.clips.filter((c) => !ids.has(c.id))];
+    if (!storeClips(next)) {
+      toast('기기 저장 공간이 모자라 가져오지 못했어요', 4000);
+      return;
+    }
+    this.clips = next;
+    toast(`보관함에 ${list.length}개 가져왔어요`, 3000);
+    this.renderSide();
+  }
+
+  private clipLibrary(): HTMLElement {
+    const btn = (label: string, title: string, fn: () => void, cls = '') => h('button', { class: `btn small ${cls}`, title, onclick: fn }, label);
+    const imp = fileButton('파일에서 가져오기', { accept: '.json,application/json', cls: 'small' }, (f) => void this.importClips(f));
+    const list = this.clips.map((c) =>
+      h(
+        'div',
+        { class: 'clip-item' },
+        h(
+          'div',
+          { class: 'grow' },
+          h('div', { class: 'clip-name' }, c.name),
+          h('div', { class: 'dim', style: 'font-size:11px' }, `타일 ${c.clip.angles.length}개 · 이벤트 ${c.clip.actions.length}개 · ${new Date(c.at).toLocaleDateString()}`),
+        ),
+        btn('붙여넣기', `선택 타일(${this.sel}) 뒤에 붙여요`, () => this.pasteSaved(c), 'primary'),
+        btn('✎', '이름 바꾸기', () => void this.renameClip(c)),
+        btn('✕', '보관함에서 지우기', () => void this.deleteClip(c), 'danger'),
+      ),
+    );
+    return h(
+      'div',
+      { class: 'col', style: 'gap:6px' },
+      h(
+        'div',
+        { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+        btn(this.range() ? '범위를 보관함에 저장' : this.clip ? '복사한 것을 보관함에 저장' : '선택 타일을 보관함에 저장', '저장한 묶음은 이 기기에 남아 다른 레벨에서도 붙여 넣을 수 있어요', () => void this.saveClip(), 'cool'),
+      ),
+      ...(list.length ? list : [h('div', { class: 'dim', style: 'font-size:12px' }, '저장한 묶음이 없어요. 범위를 고르고 위 버튼으로 저장하세요.')]),
+      h(
+        'div',
+        { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+        this.clips.length ? btn('파일로 내보내기', '보관함 전체를 파일로 (다른 기기로 옮기기)', () => void this.exportClips()) : null,
+        imp,
+      ),
+    );
   }
 
   private addToSel(type: ActionType): void {
@@ -2024,6 +2160,8 @@ export class EditorScreen implements Screen {
         btn('좌우 뒤집기', '모양을 좌우로 뒤집어요 (박자 그대로 — 회전 반전 자동)', () => this.mirrorSel('h')),
         btn('상하 뒤집기', '모양을 위아래로 뒤집어요 (박자 그대로 — 회전 반전 자동)', () => this.mirrorSel('v')),
       ),
+      h('h3', null, '보관함 (다른 레벨에서도)'),
+      this.clipLibrary(),
       h('h3', null, '돌리기'),
       (() => {
         const deg = h('input', {

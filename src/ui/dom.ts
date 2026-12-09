@@ -90,6 +90,41 @@ export function confirmBox(title: string, message: string, okLabel = '확인'): 
   });
 }
 
+/** 글자 입력 모달 (window.prompt 대신). 취소하면 null. */
+export function promptBox(title: string, message: string, value = '', okLabel = '확인'): Promise<string | null> {
+  return new Promise((resolve) => {
+    const done = (v: string | null) => {
+      wrap.remove();
+      resolve(v);
+    };
+    const input = h('input', { type: 'text', value, maxlength: 60, style: 'width:100%' }) as HTMLInputElement;
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'Enter') done(input.value.trim() || null);
+      else if (e.key === 'Escape') done(null);
+    });
+    const wrap = h(
+      'div',
+      { class: 'modal-wrap ui-interactive' },
+      h(
+        'div',
+        { class: 'modal' },
+        h('h2', null, title),
+        h('div', { class: 'modal-body' }, h('p', null, message), input),
+        h(
+          'div',
+          { class: 'row end' },
+          h('button', { class: 'btn', onclick: () => done(null) }, '취소'),
+          h('button', { class: 'btn primary', onclick: () => done(input.value.trim() || null) }, okLabel),
+        ),
+      ),
+    );
+    document.body.appendChild(wrap);
+    input.focus();
+    input.select();
+  });
+}
+
 /** 선택지 모달. 취소하면 null. */
 export function choiceBox<T extends string>(title: string, message: string, options: { value: T; label: string; hint?: string }[]): Promise<T | null> {
   return new Promise((resolve) => {
