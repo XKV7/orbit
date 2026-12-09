@@ -293,6 +293,9 @@ export class EditorScreen implements Screen {
   private collapsed = new Set<number>();
   private expandedTile = -1;
   private evFilter = '';
+  /** 범위 탭 번호 칸에 적어 둔 값 (다시 그려도 남게) */
+  private draftFrom: number | null = null;
+  private draftTo: number | null = null;
   /** 범위 돌리기 각도 (기억) */
   private rotDeg = (() => {
     try {
@@ -930,6 +933,7 @@ export class EditorScreen implements Screen {
   private clearRange(): void {
     if (this.anchor === null) return;
     this.anchor = null;
+    this.draftFrom = this.draftTo = null;
     this.renderSide();
   }
 
@@ -1941,9 +1945,35 @@ export class EditorScreen implements Screen {
   private rangeSection(): HTMLElement {
     const rg = this.range();
     const num = (v: number | '', ph: string) => h('input', { type: 'number', min: 0, max: this.chart.finish, value: v, placeholder: ph, style: 'width:6.5em' }) as HTMLInputElement;
-    const from = num(rg ? rg[0] : '', '시작');
-    const to = num(rg ? rg[1] : '', '끝');
-    const pick = (el: HTMLInputElement) => h('button', { class: 'btn small', title: '지금 선택한 타일 번호를 넣어요', onclick: () => (el.value = String(this.sel)) }, '선택 타일로');
+    const int = (v: string) => (v.trim() === '' || !Number.isFinite(Number(v)) ? null : Math.max(0, Math.round(Number(v))));
+    const from = num(rg ? rg[0] : (this.draftFrom ?? ''), '시작');
+    const to = num(rg ? rg[1] : (this.draftTo ?? ''), '끝');
+    // 적은 값은 바로 기억 (끝 타일을 고르러 타일을 누르면 칸이 다시 그려져 지워졌다)
+    from.addEventListener('input', () => (this.draftFrom = int(from.value)));
+    to.addEventListener('input', () => (this.draftTo = int(to.value)));
+    const pick = (which: 'from' | 'to') =>
+      h(
+        'button',
+        {
+          class: 'btn small',
+          title: which === 'from' ? '지금 타일부터 범위 시작 — 다음에 고르는 타일까지가 범위예요' : '지금 타일까지 범위',
+          onclick: () => {
+            if (which === 'from') {
+              // 시작 = 지금 타일: 바로 범위를 시작해 다음에 누르는 타일까지 범위가 된다
+              this.draftFrom = this.sel;
+              this.anchor = this.sel;
+              toast('범위 시작 — 끝 타일을 누르거나 방향키로 옮기세요', 2500);
+              this.renderSide();
+            } else {
+              this.draftTo = this.sel;
+              const f = this.anchor ?? this.draftFrom;
+              if (f !== null) this.setRange(f, this.sel);
+              else this.renderSide();
+            }
+          },
+        },
+        '선택 타일로',
+      );
     const apply = () => {
       const f = Number(from.value);
       const t = Number(to.value);
@@ -1972,9 +2002,9 @@ export class EditorScreen implements Screen {
         'div',
         { class: 'form' },
         h('label', null, '시작 타일'),
-        h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, from, pick(from)),
+        h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, from, pick('from')),
         h('label', null, '끝 타일'),
-        h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, to, pick(to)),
+        h('div', { class: 'row', style: 'gap:4px;flex-wrap:wrap' }, to, pick('to')),
         h('label', null, ''),
         h(
           'div',
