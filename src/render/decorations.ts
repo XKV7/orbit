@@ -1,4 +1,20 @@
-import { Container, Graphics, Rectangle, RenderTexture, Sprite, Text, Texture, TilingSprite, type Matrix, type Renderer } from 'pixi.js';
+import {
+  Container,
+  GlProgram,
+  Graphics,
+  Mesh,
+  MeshGeometry,
+  Rectangle,
+  RenderTexture,
+  Shader,
+  Sprite,
+  Text,
+  Texture,
+  TilingSprite,
+  UniformGroup,
+  type Matrix,
+  type Renderer,
+} from 'pixi.js';
 import 'pixi.js/advanced-blend-modes';
 import type { Chart } from '../core/chart';
 import { lerpColor, parseColor, scaleColor } from '../core/color';
@@ -55,6 +71,8 @@ interface Obj {
   masked: 'inside' | 'outside' | null;
   /** 지금 걸린 가림막 묶음 (가림막 장식 번호 목록) */
   maskKey?: string;
+  /** 가려진 그림을 가림막을 읽으며 한 번에 그리는 사각형 (있으면 node 대신 그린다) */
+  mq?: MaskedQuad;
 }
 
 /** 가림막 묶음: 그 묶음의 가림막만 그린 화면 크기 그림과, 그걸 까는 스프라이트 */
@@ -66,6 +84,103 @@ interface MaskSet {
 }
 
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
+
+/**
+ * 가려진(가림막 안·밖) 그림을 '가림막 그림'을 셰이더에서 바로 읽어 한 번에 그린다.
+ * Pixi 기본 가리기(AlphaMask)는 장식마다 따로 화면 크기 그림에 그린 뒤 합치는 필터라, 그때마다 그리던 화면을 통째로
+ * 다시 읽어 와야 한다 — 태블릿 GPU(타일 방식)에서 한 장마다 화면 전체 읽기·쓰기 (QuomodocunquizE: 한 프레임 화면 다시 읽기 10번 중 7번).
+ * 가림막 그림은 화면(무대) 좌표라 꼭짓점의 무대 좌표 / 화면 크기로 읽는다.
+ */
+let maskedProgram: GlProgram | null = null;
+function maskedQuadProgram(): GlProgram {
+  return (maskedProgram ??= GlProgram.from({
+    name: 'orbit-masked-quad',
+    vertex: `in vec2 aPosition;
+in vec2 aUV;
+out vec2 vUV;
+out vec2 vMask;
+uniform mat3 uProjectionMatrix;
+uniform mat3 uWorldTransformMatrix;
+uniform mat3 uTransformMatrix;
+uniform vec2 uMaskSize;
+void main(void) {
+  vec3 p = uWorldTransformMatrix * uTransformMatrix * vec3(aPosition, 1.0);
+  gl_Position = vec4((uProjectionMatrix * p).xy, 0.0, 1.0);
+  vUV = aUV;
+  vMask = p.xy / uMaskSize;
+}`,
+    fragment: `in vec2 vUV;
+in vec2 vMask;
+out vec4 finalColor;
+uniform sampler2D uTexture;
+uniform sampler2D uMask;
+uniform vec4 uColor;
+uniform vec4 uWorldColorAlpha;
+uniform float uInverse;
+void main(void) {
+  float a = texture(uMask, vMask).a;
+  if (vMask.x < 0.0 || vMask.y < 0.0 || vMask.x > 1.0 || vMask.y > 1.0) a = 0.0;
+  a = mix(a, 1.0 - a, uInverse);
+  finalColor = texture(uTexture, vUV) * uColor * uWorldColorAlpha * a;
+}`,
+  }));
+}
+
+class MaskedQuad extends Mesh<MeshGeometry, Shader> {
+  readonly maskUniforms = new UniformGroup({
+    uMaskSize: { value: new Float32Array([1, 1]), type: 'vec2<f32>' },
+    uInverse: { value: 0, type: 'f32' },
+  });
+  private key = '';
+  constructor() {
+    const geometry = new MeshGeometry({
+      positions: new Float32Array(8),
+      uvs: new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]),
+      indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+    });
+    super({ geometry, texture: Texture.EMPTY });
+    this.shader = new Shader({
+      glProgram: maskedQuadProgram(),
+      resources: { uTexture: Texture.EMPTY.source, uMask: Texture.EMPTY.source, maskUniforms: this.maskUniforms },
+    });
+  }
+  /** 스프라이트와 같은 자리·모양·색으로 */
+  copy(s: Sprite): void {
+    this.position.copyFrom(s.position);
+    this.scale.copyFrom(s.scale);
+    this.skew.copyFrom(s.skew);
+    this.pivot.copyFrom(s.pivot);
+    this.rotation = s.rotation;
+    this.alpha = s.alpha;
+    this.tint = s.tint;
+    this.blendMode = s.blendMode;
+    this.zIndex = s.zIndex;
+    this.visible = s.visible;
+    const t = s.texture;
+    const w = t.frame.width;
+    const h = t.frame.height;
+    const ax = s.anchor.x;
+    const ay = s.anchor.y;
+    const u = t.uvs;
+    const key = `${t.uid}|${w}|${h}|${ax}|${ay}`;
+    if (key !== this.key) {
+      this.key = key;
+      const x0 = -ax * w;
+      const y0 = -ay * h;
+      this.geometry.positions = new Float32Array([x0, y0, x0 + w, y0, x0 + w, y0 + h, x0, y0 + h]);
+      this.geometry.uvs = new Float32Array([u.x0, u.y0, u.x1, u.y1, u.x2, u.y2, u.x3, u.y3]);
+      this.shader!.resources.uTexture = t.source;
+    }
+  }
+  useMask(rt: RenderTexture, inverse: boolean): void {
+    this.shader!.resources.uMask = rt.source;
+    const v = this.maskUniforms.uniforms;
+    v.uMaskSize[0] = rt.width;
+    v.uMaskSize[1] = rt.height;
+    v.uInverse = inverse ? 1 : 0;
+    this.maskUniforms.update();
+  }
+}
 
 /**
  * 줄여 올린 그림의 원본(해독한 큰 그림)을 바로 놓는다. 놓지 않으면 가비지 컬렉션 전까지 원본 크기 그대로 메모리에 남아
@@ -86,6 +201,11 @@ async function scaledBitmap(url: string, w: number, h: number, k: number): Promi
   } catch {
     return null; // 예전 방식(그림 요소)으로
   }
+}
+
+/** 시험용: window.__orbitPixiMask = true면 예전 방식(Pixi 가리기)으로 — 전·후 비교 */
+function masklessTest(): boolean {
+  return !!(globalThis as unknown as { __orbitPixiMask?: boolean }).__orbitPixiMask;
 }
 
 function releaseImage(img: HTMLImageElement, t: Texture): void {
@@ -880,8 +1000,16 @@ export class DecorationView {
       if (want !== o.masked || key !== (o.maskKey ?? '')) {
         o.masked = want;
         o.maskKey = key;
+        // 그림 한 장(스프라이트)은 가림막을 셰이더에서 바로 읽어 그린다 (화면 다시 읽기 없음). 나머지는 Pixi 가리기
+        const quad = !!set && node instanceof Sprite && !masklessTest();
+        if (quad && !o.mq) o.mq = new MaskedQuad();
+        if (!quad && o.mq) {
+          o.mq.destroy();
+          o.mq = undefined;
+        }
+        node.renderable = !quad;
         // 원작 가림막은 모양(알파)만 본다 — 빨강 채널을 쓰면 검게 칠한 가림막이 없는 것처럼 돼 화면이 까매진다
-        if (set) node.setMask({ mask: set.sprite, inverse: want === 'outside', channel: 'alpha' });
+        if (set && !quad) node.setMask({ mask: set.sprite, inverse: want === 'outside', channel: 'alpha' });
         else node.mask = null;
       }
       if (set && node.visible) set.used = true;
@@ -923,6 +1051,12 @@ export class DecorationView {
         const k = rel === 'camera' ? zk : this.startZoom * zk;
         sx *= k;
         sy *= k;
+      }
+      // 크기 0인 장식은 그리지 않는다 — 보이지 않는데도 섞기 모드(Difference 등)·가리기면 화면 크기 그리기가 한 번씩 더 들었다
+      // (QuomodocunquizE: 크기 0으로 숨겨 둔 Difference 장식들)
+      if (Math.abs(sx) < 1e-6 || Math.abs(sy) < 1e-6) {
+        node.visible = false;
+        continue;
       }
       const rot = (def.rotation ?? 0) + d.rot;
       let x: number;
@@ -991,6 +1125,14 @@ export class DecorationView {
     }
     for (const [k, v] of need) this.needSide.set(k, v);
     this.waiting = waiting;
+    // 가림막을 읽으며 그리는 사각형: 스프라이트를 그대로 따라간다 (가림막 그림은 renderMask에서)
+    for (const o of this.objs) {
+      const q = o.mq;
+      if (!q) continue;
+      const n = o.node as Sprite;
+      if (q.parent !== n.parent) n.parent?.addChild(q);
+      q.copy(n);
+    }
   }
 
   /** 입자 한 묶음 진행: 방출·이동·수명. */
@@ -1163,6 +1305,12 @@ export class DecorationView {
       renderer.render({ container: this.maskLayer, target: ms.rt, clear: true, clearColor: [0, 0, 0, 0], transform: worldTransform });
     }
     for (const n of this.maskLayer.children) n.renderable = true;
+    for (const o of this.objs) {
+      if (!o.mq || !o.maskKey) continue;
+      const rt = this.maskSets.get(o.maskKey)?.rt;
+      if (rt) o.mq.useMask(rt, o.masked === 'outside');
+      else o.mq.visible = false;
+    }
   }
 
   destroy(): void {

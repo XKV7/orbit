@@ -1119,6 +1119,7 @@ export class Game {
     (window as unknown as { __orbitStage?: unknown }).__orbitStage = stage;
     (window as unknown as { __orbitTl?: unknown }).__orbitTl = this.timeline;
     (window as unknown as { __orbitCur?: unknown }).__orbitCur = this.cur;
+    (window as unknown as { __orbitDeco?: unknown }).__orbitDeco = this.deco;
     (window as unknown as { __orbitStats?: unknown }).__orbitStats = {
       screen: screenFs.map((f) => f.constructor.name),
       world: worldFs.length,
