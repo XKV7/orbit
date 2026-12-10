@@ -4,13 +4,21 @@ import type { Chart } from '../core/chart';
  * 레벨 hitTime과 박 그리드에 맞춘 합성 비트 트랙 (킥·하이햇·베이스).
  * 순수 함수 — 샘플 배열만 만든다. AudioBuffer 변환은 호출 측에서.
  */
-export function synthBeatTrack(chart: Chart, sampleRate = 44100): Float32Array {
+/** 합성 비트 길이 (표본 수) — 미리 버퍼를 만들어 넘길 때 */
+export function synthBeatLength(chart: Chart, sampleRate = 44100): number {
+  const last = chart.tiles[chart.tiles.length - 1];
+  const endTime = last.time + (4 * 60) / last.bpm + 1;
+  return Math.max(1, Math.ceil(endTime * sampleRate));
+}
+
+/** out을 주면 거기에 바로 쓴다 (AudioBuffer 채널 — 배열을 따로 만들고 복사하면 메모리를 두 배 썼다) */
+export function synthBeatTrack(chart: Chart, sampleRate = 44100, out?: Float32Array): Float32Array {
   const tiles = chart.tiles;
   const last = tiles[tiles.length - 1];
   const outroBeats = 4;
-  const endTime = last.time + (outroBeats * 60) / last.bpm + 1;
-  const len = Math.max(1, Math.ceil(endTime * sampleRate));
-  const out = new Float32Array(len);
+  const len = synthBeatLength(chart, sampleRate);
+  if (!out || out.length !== len) out = new Float32Array(len);
+  else out.fill(0);
 
   // 박 그리드 (반 박 단위)
   const grid: { t: number; beat: number }[] = [];
