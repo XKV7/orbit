@@ -61,6 +61,7 @@ import { loadEditorFiles, loadEditorLevel, saveEditorFiles, saveEditorLevel } fr
 import { stage } from '../render/stage';
 import { fmtBeats, TrackView } from '../render/track';
 import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, promptBox, show, toast, warnIfHuge, type Screen } from '../ui/dom';
+import { DeltaStack } from '../core/undo';
 import { CLIP_FILE_EXT, clipsFromText, clipsToText, newClipId, validSaved, type SavedClip } from '../core/clips';
 import { deviceOffsetMs } from '../audio/device';
 import { PlayScreen } from '../ui/play';
@@ -88,10 +89,6 @@ const AUTOSAVE = 'orbit.editor.autosave.v1';
 
 const clampZoom = (z: number) => Math.max(0.03, Math.min(6, z));
 
-interface Snapshot {
-  level: string;
-  sel: number;
-}
 
 interface Recording {
   base: LevelData;
@@ -240,8 +237,11 @@ export class EditorScreen implements Screen {
   private pkg = initialPackage();
   private level: LevelData = this.pkg.level;
   private sel = 0;
-  private undoStack: Snapshot[] = [];
-  private redoStack: Snapshot[] = [];
+  /** 되돌리기·다시 실행 기록 (바뀐 부분만 — 큰 맵을 통째로 쌓아 탭 메모리가 찼다) */
+  private undoStack = new DeltaStack();
+  private redoStack = new DeltaStack();
+  /** 레벨을 통째로 바꾸기 직전 상태 (불러오기·녹화) — 다음 편집·되돌리기 때 차이로 기록 */
+  private pendingUndo: { level: string; sel: number } | null = null;
   private chart!: Chart;
   private timeline!: VisualTimeline;
   private track: TrackView | null = null;
@@ -494,31 +494,51 @@ export class EditorScreen implements Screen {
     this.wave.draw();
   }
 
+  /** 지금 상태를 '통째로 바꾸기 전' 기록으로 남긴다 (다음 편집·되돌리기 때 차이로 바뀜) */
+  private markUndo(): void {
+    this.flushUndo();
+    this.pendingUndo = { level: JSON.stringify(this.level), sel: this.sel };
+    this.redoStack.clear();
+  }
+
+  /** 남겨 둔 '바꾸기 전' 상태를 지금 상태와의 차이로 되돌리기 기록에 넣는다 */
+  private flushUndo(cur?: string): string {
+    const now = cur ?? JSON.stringify(this.level);
+    const p = this.pendingUndo;
+    if (p) {
+      this.pendingUndo = null;
+      if (p.level !== now) this.undoStack.push(p.level, now, p.sel);
+    }
+    return now;
+  }
+
   private commit(level: LevelData, sel = this.sel): void {
     editedSinceLoad = true;
-    this.undoStack.push({ level: JSON.stringify(this.level), sel: this.sel });
-    if (this.undoStack.length > 300) this.undoStack.shift();
-    this.redoStack = [];
+    const before = this.flushUndo();
+    this.undoStack.push(before, JSON.stringify(level), this.sel);
+    this.redoStack.clear();
     this.level = level;
     this.sel = sel;
     this.rebuild();
   }
 
   private undo(): void {
-    const s = this.undoStack.pop();
-    if (!s) return;
-    this.redoStack.push({ level: JSON.stringify(this.level), sel: this.sel });
-    this.level = JSON.parse(s.level) as LevelData;
-    this.sel = s.sel;
+    const cur = this.flushUndo();
+    const r = this.undoStack.pop(cur);
+    if (!r) return;
+    this.redoStack.push(cur, r.level, this.sel);
+    this.level = JSON.parse(r.level) as LevelData;
+    this.sel = r.sel;
     this.rebuild();
   }
 
   private redo(): void {
-    const s = this.redoStack.pop();
-    if (!s) return;
-    this.undoStack.push({ level: JSON.stringify(this.level), sel: this.sel });
-    this.level = JSON.parse(s.level) as LevelData;
-    this.sel = s.sel;
+    const cur = JSON.stringify(this.level);
+    const r = this.redoStack.pop(cur);
+    if (!r) return;
+    this.undoStack.push(cur, r.level, this.sel);
+    this.level = JSON.parse(r.level) as LevelData;
+    this.sel = r.sel;
     this.rebuild();
   }
 
@@ -1175,7 +1195,7 @@ export class EditorScreen implements Screen {
     // 곡 시각은 재생 속도와 무관하게 계산되므로 느리게 들어도 박 간격은 원래 곡 기준
     this.eng.play(buf, songStart, this.level.settings.pitch * this.recSpeed, this.level.settings.volume, 0.1);
     for (let k = 4; k >= 1; k--) this.sfx.tick(this.eng.ctxTimeForSong(tile.time - k * beat), k === 1);
-    this.undoStack.push({ level: JSON.stringify(this.level), sel: this.sel });
+    this.markUndo();
     const base = this.recOverwrite && this.sel < this.level.path.length ? truncateAfter(this.level, this.sel) : cloneLevel(this.level);
     if (base !== this.level && this.recOverwrite) {
       this.level = base;
@@ -1191,7 +1211,7 @@ export class EditorScreen implements Screen {
       baseTile: { time: bt.time, bpm: bt.bpm, dir: bt.dir, start: bt.start },
       existing: bc.tiles.slice(0, this.sel + 1).map((t) => ({ x: t.x, y: t.y })),
     };
-    this.redoStack = [];
+    this.redoStack.clear();
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.renderSide();
   }
@@ -1522,7 +1542,7 @@ export class EditorScreen implements Screen {
       editing = pkg;
       this.pkg = pkg;
       editedSinceLoad = false;
-      this.undoStack.push({ level: JSON.stringify(this.level), sel: this.sel });
+      this.markUndo();
       this.level = pkg.level;
       this.sel = 0;
       this.rebuild();
@@ -1573,7 +1593,7 @@ export class EditorScreen implements Screen {
       this.pkg = pkg;
       editedSinceLoad = false;
       savedFilesId = null;
-      this.undoStack.push({ level: JSON.stringify(this.level), sel: this.sel });
+      this.markUndo();
       this.level = pkg.level;
       this.sel = 0;
       this.rebuild();

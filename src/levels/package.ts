@@ -4,7 +4,7 @@ import { compileChart } from '../core/chart';
 import { parseLevelJson, serializeLevel } from '../core/level';
 import type { LevelData } from '../core/types';
 import { audio } from '../audio/engine';
-import { synthBeatTrack } from '../audio/beatTrack';
+import { synthBeatLength, synthBeatTrack } from '../audio/beatTrack';
 import { convertAdofai, parseLenientJson } from './adofai';
 
 /** 레벨 패키지: 레벨 JSON + 음원 + 부가 파일. */
@@ -384,7 +384,10 @@ export async function loadPackageAudio(pkg: LevelPackage): Promise<AudioBuffer> 
   const chart = compileChart(pkg.level);
   const secs = chart.lastTime;
   const sr = secs > 300 ? 16000 : secs > 120 ? 22050 : eng.ctx.sampleRate;
-  pkg.buffer = eng.bufferFromSamples(synthBeatTrack(chart, sr), sr);
+  // 버퍼를 먼저 만들고 그 채널에 바로 쓴다 (배열 + 복사본 = 메모리 두 배)
+  const buf = eng.ctx.createBuffer(1, synthBeatLength(chart, sr), sr);
+  synthBeatTrack(chart, sr, buf.getChannelData(0));
+  pkg.buffer = buf;
   pkg.synthesized = true;
   return pkg.buffer;
 }
