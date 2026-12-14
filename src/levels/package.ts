@@ -354,7 +354,7 @@ export async function filesFromList(list: FileList | File[], onProgress?: (msg: 
   const isLevel = (k: string) => /\.(adofai|json)$/i.test(k) && !k.includes('__MACOSX');
   /** zip 하나 풀기. 안의 zip은 Blob으로 두었다가, 레벨 파일이 바깥에 없을 때만 그 안을 연다 (zip 안에 zip으로 묶어 배포한 맵) */
   const openZip = async (blob: Blob, label: string, depth: number): Promise<void> => {
-    const prog: ZipProgress = (done, total) => onProgress?.(`${label} 여는 중… ${done} / ${total}`);
+    const prog: ZipProgress = (done, total) => onProgress?.(`${label} 여는 중… ${Math.round(done / 1048576)} / ${Math.round(total / 1048576)}MB`);
     const z = await readZip(blob, (n, size) => keepBlob(n, size) || /\.zip$/i.test(n), mimeOf, prog);
     const inner: [string, Blob][] = [];
     for (const [k, v] of z.files) files.set(k, v);

@@ -48,8 +48,24 @@ describe('zip 안의 zip·진행 표시', () => {
     const files = await filesFromList([new File([outer as Uint8Array<ArrayBuffer>], 'outer.zip')], (m) => msgs.push(m));
     expect(files.has('map/level.orbit.json')).toBe(true);
     expect(files.get('junk/299.txt')).toEqual(strToU8('파일 299'));
-    expect(msgs.some((m) => m.includes('outer.zip') && /\d+ \/ 301/.test(m))).toBe(true);
+    expect(msgs.some((m) => m.includes('outer.zip') && /MB/.test(m))).toBe(true);
     expect(msgs.some((m) => m.includes('inner.zip'))).toBe(true);
     expect(packageFromFiles(files).level.path.length).toBeGreaterThan(0);
+  });
+});
+
+describe('한 번에 순서대로 읽기', () => {
+  it('뒤쪽 조각을 읽지 않고(slice 없이) 스트림 한 번으로 푼다 — 큰 동영상은 Blob', async () => {
+    const big = new Uint8Array(200_000).map((_, i) => (i * 31) % 253);
+    const z = zipSync({ 'a/level.orbit.json': strToU8('{"x":1}'), 'a/bg.mp4': [big, { level: 1 }], 'a/s.ogg': [big, { level: 0 }] });
+    const real = new Blob([z as Uint8Array<ArrayBuffer>]);
+    // slice를 쓰면 실패하는 Blob (안드로이드에서 뒤쪽 조각 읽기가 멈춘 상황 흉내)
+    const noSlice = { size: real.size, type: '', stream: () => real.stream(), slice: () => { throw new Error('slice 금지'); }, arrayBuffer: () => { throw new Error('통째로 읽기 금지'); } } as unknown as Blob;
+    const prog: number[] = [];
+    const r = await readZip(noSlice, (n) => n.endsWith('.mp4'), () => 'video/mp4', (d) => prog.push(d));
+    expect(r.files.get('a/level.orbit.json')).toEqual(strToU8('{"x":1}'));
+    expect(r.files.get('a/s.ogg')).toEqual(big);
+    expect(new Uint8Array(await r.blobs.get('a/bg.mp4')!.arrayBuffer())).toEqual(big);
+    expect(prog[prog.length - 1]).toBe(real.size);
   });
 });
