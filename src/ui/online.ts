@@ -286,8 +286,9 @@ async function uploadPkg(pkg: LevelPackage, permanent = false): Promise<string |
     const bigBlobs = [...new Set(pkg.blobs?.values() ?? [])].map((b) => ({ name: [...pkg.blobs!].find(([, v]) => v === b)![0], size: b.size }));
     if (big.length || bigBlobs.length) {
       const isVideo = (n: string) => /\.(mp4|webm|mov|m4v|mkv|avi|ogv)$/i.test(n);
-      const list = [...big.map((f) => ({ name: f.name, size: f.data.length })), ...bigBlobs].map((f) => `'${f.name}' (${(f.size / 1048576).toFixed(1)}MB)`).join(', ');
-      const what = big.every((f) => isVideo(f.name)) ? '배경 동영상 없이' : '그 파일 없이'; // bigBlobs는 모두 동영상
+      const all = [...big.map((f) => ({ name: f.name, size: f.data.length })), ...bigBlobs];
+      const list = all.slice(0, 5).map((f) => `'${f.name}' (${(f.size / 1048576).toFixed(1)}MB)`).join(', ') + (all.length > 5 ? ` 외 ${all.length - 5}개` : '');
+      const what = [...big, ...bigBlobs].every((f) => isVideo(f.name)) ? '배경 동영상 없이' : '그 파일 없이';
       const skip = await confirmBox(
         '큰 파일은 빼고 올릴까요?',
         `${list} — 파일 하나는 최대 15MB까지 올릴 수 있어요.\n빼고 올리면 받는 사람은 ${what} 플레이해요 (맵·음원·다른 그림은 그대로).`,

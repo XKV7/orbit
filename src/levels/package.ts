@@ -338,6 +338,9 @@ export async function packageFromFileList(list: FileList | File[], onProgress?: 
   return packageFromFiles(await filesFromList(list, onProgress));
 }
 
+/** 이보다 큰 묶음은 그림도 Blob으로 (시험에서 낮춰 쓴다) */
+export const BIG_SET = { bytes: 150 * 1048576 };
+
 /** 바이트로 읽지 않고 Blob으로 둘 파일: 24MB 넘는 동영상 (배경 영상 — 태블릿 메모리) */
 const BIG_VIDEO = 24 * 1048576;
 const keepBlob = (name: string, size: number) => size >= BIG_VIDEO && VIDEO_EXT.test(name);
@@ -351,6 +354,11 @@ export async function filesFromList(list: FileList | File[], onProgress?: (msg: 
   if (arr.length === 0) throw new PackageError(['선택된 파일이 없습니다.']);
   const files = new Map<string, Uint8Array>();
   const blobs = new Map<string, Blob>();
+  // 큰 묶음(150MB 넘게, 대개 그림 수백 장)은 그림도 바이트로 들지 않고 Blob으로 — 실리룸 zip(493MB, 그림 약 880장)이
+  // 그림 바이트를 탭 메모리에 다 들고 '플레이 준비'(그림 올리기)에서 꺼졌다(메모리 626~658MB). 크기 읽기용 머리말만 files에 둔다.
+  const bigSet = arr.reduce((a, f) => a + f.size, 0) > BIG_SET.bytes;
+  const keep = (n: string, size: number) => keepBlob(n, size) || /\.zip$/i.test(n) || (bigSet && IMAGE_EXT.test(n));
+  const headOf = async (n: string, b: Blob) => new Uint8Array(await b.slice(0, /\.jpe?g$/i.test(n) ? 65536 : 4096).arrayBuffer());
   const isLevel = (k: string) => /\.(adofai|json)$/i.test(k) && !k.includes('__MACOSX');
   /** zip 하나 풀기. 안의 zip은 Blob으로 두었다가, 레벨 파일이 바깥에 없을 때만 그 안을 연다 (zip 안에 zip으로 묶어 배포한 맵) */
   const openZip = async (blob: Blob, label: string, depth: number): Promise<void> => {
@@ -366,13 +374,19 @@ export async function filesFromList(list: FileList | File[], onProgress?: (msg: 
     const tick = setInterval(show, 1000);
     let z: Awaited<ReturnType<typeof readZip>>;
     try {
-      z = await readZip(blob, (n, size) => keepBlob(n, size) || /\.zip$/i.test(n), mimeOf, prog);
+      z = await readZip(blob, keep, mimeOf, prog);
     } finally {
       clearInterval(tick);
     }
     const inner: [string, Blob][] = [];
     for (const [k, v] of z.files) files.set(k, v);
-    for (const [k, v] of z.blobs) (/\.zip$/i.test(k) ? inner.push([k, v]) : blobs.set(k, v));
+    for (const [k, v] of z.blobs) {
+      if (/\.zip$/i.test(k)) inner.push([k, v]);
+      else {
+        blobs.set(k, v);
+        if (IMAGE_EXT.test(k)) files.set(k, await headOf(k, v));
+      }
+    }
     if (depth < 2 && ![...files.keys()].some(isLevel)) for (const [k, v] of inner) await openZip(v, baseName(k), depth + 1);
   };
   for (const f of arr) {
@@ -392,8 +406,9 @@ export async function filesFromList(list: FileList | File[], onProgress?: (msg: 
       }
     } else {
       const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-      if (keepBlob(rel, f.size)) {
+      if (keep(rel, f.size)) {
         blobs.set(rel, f);
+        if (IMAGE_EXT.test(rel)) files.set(rel, await headOf(rel, f));
         continue;
       }
       step('read', `${f.name} ${Math.round(f.size / 1048576)}MB`);
@@ -467,6 +482,8 @@ export function exportZip(pkg: LevelPackage): Uint8Array {
   // 음원은 위에서 넣었다 — 나머지 레벨이 쓰는 파일 (장식 그림·원작 레벨 파일 포함)
   for (const n of levelFileNames(pkg)) {
     if (n === song) continue;
+    // Blob으로 둔 큰 파일(동영상·큰 묶음의 그림)은 빠진다 — files엔 머리말만 있다
+    if (findBlob(pkg, n)) continue;
     const d = findFile(pkg.files, n);
     if (d) entries[baseName(n)] = d;
   }
@@ -556,7 +573,8 @@ export function findBlob(pkg: LevelPackage, name: string): Blob | undefined {
 /** 패키지 내 그림·동영상 → object URL (캐시). */
 const urlCache = new WeakMap<object, string>();
 export function fileUrl(pkg: LevelPackage, name: string): string | null {
-  const d: Uint8Array | Blob | undefined = findFile(pkg.files, name) ?? findBlob(pkg, name);
+  // Blob이 있으면 그것이 진짜 내용 (files의 같은 이름은 크기 읽기용 머리말일 수 있다)
+  const d: Uint8Array | Blob | undefined = findBlob(pkg, name) ?? findFile(pkg.files, name);
   if (!d) return null;
   let u = urlCache.get(d);
   if (!u) {

@@ -69,3 +69,32 @@ describe('한 번에 순서대로 읽기', () => {
     expect(prog[prog.length - 1]).toBe(real.size);
   });
 });
+
+describe('큰 묶음의 그림은 Blob + 머리말', () => {
+  it('그림 바이트는 Blob에, files엔 크기 읽기용 머리말만 — fileUrl·imageSize·누락 검사가 그대로 된다', async () => {
+    const pk = await import('../src/levels/package');
+    const { serializeLevel, emptyLevel } = await import('../src/core/level');
+    const { imageSize } = await import('../src/render/imagesize');
+    // 100×50 PNG 머리말(IHDR) + 꼬리 큰 데이터
+    const png = new Uint8Array(20000);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 100, 0, 0, 0, 50]);
+    const lv = emptyLevel();
+    lv.decorations = [{ id: 'd', image: 'pic.png' } as never];
+    const z = zipSync({ 'level.orbit.json': strToU8(serializeLevel(lv)), 'pic.png': [png, { level: 0 }] });
+    const old = pk.BIG_SET.bytes;
+    pk.BIG_SET.bytes = 1000;
+    try {
+      const files = await pk.filesFromList([new File([z as Uint8Array<ArrayBuffer>], 'big.zip')]);
+      expect(files.get('pic.png')!.length).toBe(4096);
+      const pkg = pk.packageFromFiles(files);
+      expect(pkg.blobs?.get('pic.png')?.size).toBe(20000);
+      expect(imageSize(pk.findFile(pkg.files, 'pic.png')!)).toEqual({ w: 100, h: 50 });
+      expect(pkg.warnings.join(' ')).not.toContain('pic.png');
+      // 내보내기는 Blob 파일을 넣지 않는다 (머리말만 들어가면 깨진 그림)
+      const { unzipSync } = await import('fflate');
+      expect(Object.keys(unzipSync(pk.exportZip(pkg)))).not.toContain('pic.png');
+    } finally {
+      pk.BIG_SET.bytes = old;
+    }
+  });
+});
