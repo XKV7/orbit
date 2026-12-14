@@ -60,7 +60,7 @@ import {
 import { loadEditorFiles, loadEditorLevel, saveEditorFiles, saveEditorLevel } from '../levels/store';
 import { stage } from '../render/stage';
 import { fmtBeats, TrackView } from '../render/track';
-import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, promptBox, show, toast, warnIfHuge, type Screen } from '../ui/dom';
+import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, promptBox, show, statusToast, toast, warnIfHuge, type Screen } from '../ui/dom';
 import { DeltaStack } from '../core/undo';
 import { CLIP_FILE_EXT, clipsFromText, clipsToText, newClipId, validSaved, type SavedClip } from '../core/clips';
 import { deviceOffsetMs } from '../audio/device';
@@ -1557,8 +1557,10 @@ export class EditorScreen implements Screen {
 
   private async loadFiles(files: FileList | File[]): Promise<void> {
     // 레벨 파일 없이 그림·영상만 고르면 지금 레벨에 파일을 더한다 (빠진 장식 그림 채우기)
+    const st = statusToast('파일 여는 중…');
     try {
-      const picked = await filesFromList(files);
+      const picked = await filesFromList(files, (m) => st.set(m));
+      st.close();
       if (!hasLevelFile(picked)) {
         this.addFiles(picked);
         return;
@@ -1585,6 +1587,7 @@ export class EditorScreen implements Screen {
       this.centerOn(0, 0.8);
       if (pkg.warnings.length) await alertBox('불러오기 경고', pkg.warnings);
     } catch (e) {
+      st.close();
       await alertBox('불러올 수 없습니다', e instanceof PackageError ? e.details : fileReadError(e));
     }
   }

@@ -35,3 +35,21 @@ describe('zip 조각 읽기 (readZip)', () => {
     await expect(readZip(new Blob([new Uint8Array(100)]))).rejects.toThrow();
   });
 });
+
+describe('zip 안의 zip·진행 표시', () => {
+  it('바깥에 레벨이 없으면 안의 zip을 열고, 진행을 알린다', async () => {
+    const { filesFromList, packageFromFiles } = await import('../src/levels/package');
+    const { serializeLevel, emptyLevel } = await import('../src/core/level');
+    const inner = zipSync({ 'map/level.orbit.json': strToU8(serializeLevel(emptyLevel())), 'map/a.png': new Uint8Array([9, 9]) });
+    const many: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 300; i++) many[`junk/${i}.txt`] = strToU8(`파일 ${i}`);
+    const outer = zipSync({ 'inner.zip': [inner, { level: 0 }], ...many });
+    const msgs: string[] = [];
+    const files = await filesFromList([new File([outer as Uint8Array<ArrayBuffer>], 'outer.zip')], (m) => msgs.push(m));
+    expect(files.has('map/level.orbit.json')).toBe(true);
+    expect(files.get('junk/299.txt')).toEqual(strToU8('파일 299'));
+    expect(msgs.some((m) => m.includes('outer.zip') && /\d+ \/ 301/.test(m))).toBe(true);
+    expect(msgs.some((m) => m.includes('inner.zip'))).toBe(true);
+    expect(packageFromFiles(files).level.path.length).toBeGreaterThan(0);
+  });
+});
