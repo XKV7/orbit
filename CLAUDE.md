@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (290개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (292개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 290개 통과)
+npx vitest run         # 테스트 (현재 292개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -71,7 +71,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
   - `types.ts` 레벨 형식(LevelData, Action 유니온), `level.ts` 검증(`validateLevel`, `FILTER_NAMES`, `ACTION_TYPES`)
   - `chart.ts` 레벨 → 타일 위치·박·시각 (`compileChart`, `orbiterAngle`, MultiPlanet 3행성 −60°, 홀드 길이 `holdLen`/`holdEnd`, 조건 연출 키 `condKey`), `math.ts` (`tilePositions`, `TILE_LEN = 100`)
   - `timeline.ts` 연출 상태(`VisualTimeline`: 카메라 축별 채널·필터 `filters` 맵(배경 층은 `bg:` 접두사)·장식·타일 오프셋(`offsetRanges`)·트랙 애니메이션 `tileAnimAt`·조건 연출 `trigger`)
-  - `autochart.ts` 음원 → 자동 채보 (`songTempo`·`refineTempo` 템포, `planStyled` 길, `sectionMult` 구간 배율, `withEffects`), `songform.ts` 곡 구조(구간·세기 `analyzeForm`), `autofx.ts` 자동 연출(`autoEffects`)
+  - `autochart.ts` 음원 → 자동 채보 (`songTempo`·`refineTempo` 템포, `planStyled` 길, `sectionMult` 구간 배율, `withEffects`), `songform.ts` 곡 구조(구간·세기 `analyzeForm`), `notepick.ts` 칠 소리 고르기(`pickNotes`: 난이도별 밀도·구간 레이어·반복 마디), `autofx.ts` 자동 연출(`autoEffects`)
   - `judge.ts` 판정 (`adofaiWindows` = 원작 각도 기준, `judgeError`, `OverloadTracker` = 과부하·멀티프레스 게이지), `stats.ts` 통계(정확도·절대정확도 `xAccuracy`·무적 모드 카운트·멀티프레스 수)
 - `src/levels/` — `adofai.ts` 원작 `.adofai` → ORBIT 변환기(가장 큼, 원작 이벤트 대부분이 여기서 우리 액션으로 바뀜), `package.ts` zip/폴더 패키지·파일 찾기·여러 .adofai 중 고르기, `library.ts`/`store.ts` 저장
 - `src/render/` — `stage.ts`(Pixi 앱, 레이어: backPlane[bg+backWorld] / worldWrap[world] / overlay, 필터 적용, 잔상, 화질 자동 조절 `adaptQuality`, 고주사율 60fps 고정 `adaptRate`), `track.ts`(타일, 스타일 orbit/standard/neon/basic/neonlight, 격자로 화면 근처 타일만), `planets.ts`(행성 2·3개), `decorations.ts`(장식·입자·가림막·텍스처 메모리 예산), `screenfx.ts`(화면 필터 셰이더(GLSL)·빛 번짐·충격파), `shapes.ts`(타일 모양)
@@ -171,6 +171,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #160 **자동 채보 2차** (사용자: '난이도가 너무 쉬움·채보가 맘에 안 듦' → 제안 3개 수용 + '길 너무 단조로움'). 드라이브 사람 맵 26개 대조(간격 중앙값 1/4박, 1분당 타일 중앙값 약 500, 중·고음을 상대적으로 더 많이 침, 센 소리의 약 70%를 침): ① **칠 소리 고르기** `src/core/notepick.ts` `pickNotes` — 난이도마다 '한 박에 몇 개'(`PICK_CFG` npb: 쉬움 0.9·보통 1.5·어려움 2.1(16분)·매우 어려움 3.0(셋잇단)·극한 3.8, 최소 간격 0.26·0.17·0.1·0.085·0.065초)를 구간 종류(드랍 1.3배·쉼 0.5배 등)·마디 세기로 늘리고 줄임 — 곡 세기 차이가 작으면(마디 소리 합 하위/상위 20% 비) 이 배율을 약하게. 구간마다 가장 바쁘고 규칙적인 대역(레이어)을 따라가고, 또렷한 소리(구간 상위 10%의 절반 넘게)는 먼저(목표 1.2배까지), 구간 큰 소리의 28%(매우 어려움·극한 21%) 아래와 같은 대역 120ms 안 잔향은 안 침. 쉬움은 정박 가중이 큼. **반복 마디**(마디 지문 코사인 0.93 넘게, 32마디 안, 드랍 여부 같음)는 앞 채보를 그대로 ② **길**: 난이도별 공전 BPM 상한(`MAX_SPIN_BPM` 250~720 — 16분 연타가 곧은 줄이 되게), 반박이 많으면 배율 고르기 켬/끔 둘 다 짜서 덜 겹치는 쪽, 겹침이 많으면 반대 방식도, `planPath`는 U턴 피함, 속도 변경 비용 12·Pause 8. 평가(26곡, 사람 타일 30ms 안): 1분당 타일 쉬움 139·보통 181·어려움 243·매우 어려움 334·극한 379(예전 보통 약 160), 정밀도 67~77%, 재현율 27~62%(예전 13~20%), 겹침(동타 묶음 빼고) 곡당 0.1~11. 테스트: 킥 곡 테스트를 새 기준(최소 간격·'1박보다 짧은 간격' 비율)으로, `tests/notepick.test.ts` 2개(난이도별 밀도·잔향 제외·반복 마디 같은 채보). 한계: 템포를 잘못 잡는 곡(m5·m7 정밀도 25~50%)은 그대로, 사람 맵보다 속도 변경이 많음.
 - #159 실리룸 zip이 #158 뒤 **열리긴 했지만 '플레이 준비'에서 탭이 꺼짐** (사용자 진단 창 캡처 두 번: 그때 메모리 658·626MB). 압축 풀고 여러 개 고르기는 안드로이드 선택 창이 500개까지라 안 됨(파일 약 880개). 원인: 그림 약 880장의 바이트(약 490MB)를 전부 탭(JS 힙)에 들고, 그 위에 그림을 올리느라 넘침. → **큰 묶음(고른 파일 합계 150MB 넘게, `BIG_SET`)은 그림도 Blob으로**(`filesFromList`의 `keep`), files엔 크기 읽기용 머리말만(JPEG 64KB·그 밖 4KB) — `imageSize`·누락 그림 검사·원작 레벨 고르기는 머리말로 그대로, `fileUrl`은 **Blob을 먼저**(이름이 blobs에 있으면 그게 진짜 내용). `exportZip`·온라인 올리기(`referencedFiles`)는 Blob 파일을 넣지 않음(머리말만 들어가면 깨진 그림) — 에디터 zip 내보내기 때 '큰 파일 n개는 빠졌어요' 토스트, 올리기 '큰 파일 빼고' 목록은 5개 + '외 n개'. 측정(Pixel 7 흉내, Sonder .adofai + 1400px 그림 172장 445MB zip): 렌더러 최고 999→573MB(바이트가 브라우저 프로세스 Blob 저장소로 — 157→543MB), 전·후 화면 같음. 테스트 1개(BIG_SET를 낮춰 머리말·Blob·imageSize·누락 검사·내보내기 확인). 실제 실리룸으로는 확인 못 함.
 - #158 #157 뒤 실리룸 zip이 '파일 읽기가 30초 동안 멈췄어요 (위치 0MB)' (사용자 캡처): 순서대로 읽기의 **첫 조각**도 30초 안에 안 왔다 — #156에선 첫 읽기(끝 부분)는 됐으니 멈춘 게 아니라 태블릿에서 이 파일 읽기 시작이 그만큼 느린 것으로 봄. 30초 감시가 오히려 막았다 → 3분(`READ_STALL_MS`)으로, 진행 표시에 경과 시간 'OO.zip 여는 중… 120 / 493MB (35초)'(1초마다), 그래도 멈추면 오류 창에 대안('내 파일' 앱에서 압축 풀기 → 풀린 .adofai·음원·그림을 여러 개 골라 불러오기 — 두 불러오기 버튼 모두 여러 개 선택됨). 실제 태블릿에서 몇 초 걸리는지 확인 필요.
 - #157 실리룸 zip이 #156 뒤에도 '파일 읽기가 30초 동안 멈췄어요 (위치 470MB)' (사용자 캡처): zip 목차는 파일 끝에 있는데, **안드로이드 크롬은 고른 파일의 뒤쪽 조각을 바로 읽지 못하고 앞에서부터 훑는 듯** — 끝(470MB)을 읽는 데 30초 넘게 걸렸다. → `readZip`을 **처음부터 끝까지 한 번만 순서대로 읽는 스트림 방식**으로(`blob.stream()` + fflate `Unzip`/`UnzipInflate`, 항목 머리말을 따라감, 큰 동영상·안의 zip은 32MB마다 Blob으로 넘김, 청크 읽기 30초 멈춤 감시), 이 방식으로 못 푸는 zip만 예전 목차 방식(`readZipRandom`). 진행 표시는 'OO.zip 여는 중… 120 / 493MB'. 한계: 스트림 방식에선 압축 안 한 큰 동영상도 파일 조각이 아니라 Blob으로 복사돼 크롬 브라우저 프로세스 메모리를 씀(440MB 동영상 zip: 렌더러 최고 313MB·브라우저 520MB, 예전 목차 방식은 렌더러 285·브라우저 101). 테스트 1개(slice·통째로 읽기를 막은 Blob으로도 풀림), 브라우저: 안의 zip 385MB 714MB·동영상 zip 재생·영상 시각 일치.

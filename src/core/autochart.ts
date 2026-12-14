@@ -5,6 +5,7 @@ import { detectOnsets } from './onset';
 import { compileChart } from './chart';
 import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
+import { pickNotes, type PickConfig } from './notepick';
 import type { Action, Dir, LevelData } from './types';
 
 /**
@@ -56,16 +57,31 @@ interface DiffCfg {
 }
 
 export const DIFF_CFG: Record<AutoDifficulty, DiffCfg> = {
-  easy: { grid: [0, 0.5], beat: 0.3, half: 0.9, fine: 1, minBeats: 0.5, minGapSec: 0.2, diff: 2 },
-  normal: { grid: [0, 0.5], beat: 0.2, half: 0.72, fine: 1, minBeats: 0.5, minGapSec: 0.2, diff: 4 },
-  hard: { grid: [0, 0.5], beat: 0.05, half: 0.45, fine: 1, minBeats: 0.5, minGapSec: 0.2, diff: 6 },
+  easy: { grid: [0, 0.5], beat: 0.3, half: 0.9, fine: 1, minBeats: 0.5, minGapSec: 0.26, diff: 2 },
+  normal: { grid: [0, 0.5], beat: 0.2, half: 0.72, fine: 1, minBeats: 0.5, minGapSec: 0.17, diff: 4 },
+  hard: { grid: [0, 0.25, 0.5, 0.75], beat: 0.05, half: 0.45, fine: 0.7, minBeats: 0.25, minGapSec: 0.1, diff: 6 },
   /** 16분음표까지 */
-  expert: { grid: [0, 0.25, 0.5, 0.75], beat: 0.05, half: 0.35, fine: 0.62, minBeats: 0.25, minGapSec: 0.12, diff: 8 },
+  expert: { grid: [0, 0.25, 0.5, 0.75], beat: 0.05, half: 0.35, fine: 0.62, minBeats: 1 / 6, minGapSec: 0.085, diff: 8 },
   /** 16분음표 + 셋잇단 */
-  master: { grid: [0, 0.25, 1 / 3, 0.5, 2 / 3, 0.75], beat: 0.02, half: 0.3, fine: 0.5, minBeats: 1 / 6, minGapSec: 0.1, diff: 10 },
+  master: { grid: [0, 0.25, 1 / 3, 0.5, 2 / 3, 0.75], beat: 0.02, half: 0.3, fine: 0.5, minBeats: 1 / 6, minGapSec: 0.065, diff: 10 },
   /** 원곡 그대로: 격자 대신 정밀 onset 검출(autoChartFull). 여기 값은 생성 곡용 최소 간격. */
   full: { grid: [0], beat: 0, half: 1, fine: 1, minBeats: 1 / 24, minGapSec: 0.06, diff: 10 },
 };
+
+/**
+ * 난이도별 칠 소리 고르기 (#160): 한 박 목표 개수·박 분할·최소 간격.
+ * 사람 맵 26개 — 간격 중앙값 1/4박, 1분에 약 300(P 수준 R·Sonder)~500(G·U)타일. 예전 '어려움'은 약 160타일로 P 초반 수준이었다.
+ */
+export const PICK_CFG: Record<Exclude<AutoDifficulty, 'full'>, PickConfig> = {
+  easy: { npb: 0.9, div: 2, triplets: false, minGapSec: 0.26 },
+  normal: { npb: 1.5, div: 2, triplets: false, minGapSec: 0.17 },
+  hard: { npb: 2.1, div: 4, triplets: false, minGapSec: 0.1 },
+  expert: { npb: 3.0, div: 4, triplets: true, minGapSec: 0.085 },
+  master: { npb: 3.8, div: 4, triplets: true, minGapSec: 0.065 },
+};
+
+/** 난이도별 공전 속도 상한 — 사람 맵은 빠른 연타를 공전을 빠르게 해 곧은 줄로 둔다(원작 맵 BPM 250~330 흔함) */
+const MAX_SPIN_BPM: Record<Exclude<AutoDifficulty, 'full'>, number> = { easy: 250, normal: 340, hard: 520, expert: 600, master: 720 };
 
 export const DIFF_LABEL: Record<AutoDifficulty, string> = {
   easy: '쉬움',
@@ -337,11 +353,33 @@ export interface StyledPlan extends PathPlan {
  * hitBeats[i] = i+1번 타일을 치는 박, accents[i] = 그 소리 세기 (없으면 박 위치로).
  */
 export function planStyled(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn?: boolean[], bpm = 120, maxBpm = 250, secMult?: (beat: number) => number): StyledPlan {
+  // 반박이 많은 채보(#160 이후 보통·어려움): 구간별 배율(곧은 줄·직각이 섞임)과 예전 방식(구간 배율 1.5·0.75) 둘 다 짜 보고
+  // 덜 겹치는 쪽 — 배율을 고르는 쪽은 곧은 줄이 길어 지나온 길과 부딪히는 곡이 있었다
+  const halfShare = gapsIn.filter((g) => Math.abs(g - 0.5) < 1e-6).length / Math.max(1, gapsIn.length);
+  const realFine = gapsIn.some((g) => g > 0 && g < 0.5 - 1e-9);
+  if (!realFine && halfShare > 0.3) {
+    const a = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, true);
+    const b = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, false);
+    const ov = (p: StyledPlan) => p.overlaps ?? countOverlaps(p.path);
+    return ov(a) <= ov(b) + Math.max(2, ov(b) * 0.2) ? a : b;
+  }
+  const main = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, realFine);
+  // 그래도 많이 겹치면 다른 방식(구간별 배율 고르기 켬/끔)도 짜 보고 덜 겹치는 쪽
+  const ovMain = main.overlaps ?? countOverlaps(main.path);
+  if (ovMain > 10) {
+    const alt = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, !realFine);
+    if ((alt.overlaps ?? countOverlaps(alt.path)) < ovMain * 0.7) return alt;
+  }
+  return main;
+}
+
+function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn: boolean[] | undefined, bpm: number, maxBpm: number, secMult: ((beat: number) => number) | undefined, fineIn: boolean): StyledPlan {
   const acc0 = accents ?? hitBeats.map((b) => (Math.abs(b / 16 - Math.round(b / 16)) < 1e-6 ? 1 : Math.abs(b / 4 - Math.round(b / 4)) < 1e-6 ? 0.5 : 0.1));
   const onGrid = (b: number, unit: number) => Math.abs(b / unit - Math.round(b / unit)) < 1e-6;
   const straight = (t: number) => Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
   const ms = [...SPEED_MULTS, ...tupletMults(gapsIn)].filter((m) => m <= 2 || bpm * m <= maxBpm + 1e-6);
-  const fine = gapsIn.some((g) => g > 0 && g < 0.5 - 1e-9);
+  // fineIn: 구간별 배율을 고른다 (반박이 많을 때도 — 1배로 두면 반박마다 90°로 꺾여 길이 격자처럼 엉켰다)
+  const fine = fineIn;
 
   const build = (withMid: boolean, withBias: boolean): StyledPlan => {
     const gaps = gapsIn.slice();
@@ -413,7 +451,7 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
       return 1;
     };
     // 구간 배율 (secMult): 촘촘하지 않은 곡에서 박 = 180°(곧은 길)만 이어지지 않게 — 드랍·벌스는 1.5배(1박 270°·반박 135°)
-    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 8, ms) : gaps.map((_, k) => secMult?.(hb[k]) ?? 1);
+    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 12, ms, 8) : gaps.map((_, k) => secMult?.(hb[k]) ?? 1);
     const coarseMs = [...new Set(fixed)];
     const same = (i: number, j: number) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b);
     const spikes = spikeSet(zero);
@@ -672,7 +710,13 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   let cand = pos.filter((p) => p.s > 0 && p.s >= T[p.kind]);
   // 너무 가까운 후보(16분 vs 셋잇단 등)는 더 강한 쪽만
   cand = suppressClose(cand, cfg.minBeats);
-  const picked = cand.map((p) => p.b);
+  const form = analyzeForm(samples, sampleRate, bpm, first, onsets);
+  // 칠 소리: 난이도별 밀도 목표 + 구간마다 레이어 따라가기 + 반복 마디는 같은 채보 (notepick.ts).
+  // 촘촘한 난이도는 작은 소리까지 잡은 onset으로.
+  const pc = PICK_CFG[diff as Exclude<AutoDifficulty, 'full'>];
+  const pickOnsets = pc.npb >= 2.5 ? detectOnsets(samples, sampleRate, { sensitivity: 0.7, minGap: 0.04 }) : onsets;
+  const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
+  const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
   // 채움 후보: 격자 중 소리가 조금이라도 있는 곳 (세기 순 상위 절반)
   const fillTh = percentile(pos.map((p) => p.s), 0.5);
   const fill = pos.filter((p) => p.s > 0 && p.s >= fillTh).map((p) => p.b);
@@ -689,9 +733,9 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     for (let t = t0 + 0.25 * beat; t < t1 - 0.2 * beat; t += 0.05) min = Math.min(min, lvl(t));
     return min !== Infinity && min >= start * 0.55;
   };
-  const form = analyzeForm(samples, sampleRate, bpm, first, onsets);
   const res = levelFromHits(picked, bpm, first, {
     form,
+    maxBpm: MAX_SPIN_BPM[diff as Exclude<AutoDifficulty, 'full'>],
     minBeats: cfg.minBeats,
     minGapSec: cfg.minGapSec,
     style: STYLE_LEVEL[diff],
@@ -781,6 +825,8 @@ export function levelFromHits(
     accent?: (b: number) => number;
     /** b0~b1 동안 소리가 이어지는지 (길게 끄는 음 → 홀드) */
     sustain?: (b0: number, b1: number) => boolean;
+    /** 공전 속도 상한 (BPM) — 빠른 연타를 곧은 줄(180°)로 두려면 속도를 올려야 한다 */
+    maxBpm?: number;
     /** 곡 구조: 드랍·벌스는 길 모양을 꺾는다 (박 = 270°) */
     form?: SongForm;
   } = {},
@@ -826,7 +872,7 @@ export function levelFromHits(
   const intervals = hits.map((b, i) => b - (i === 0 ? 0 : hits[i - 1]));
 
   // 원작 맵처럼 꾸며 배치 (동타·트윌·빠른 구간 속도 변경)
-  const st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
+  const st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, opts.maxBpm ?? 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;
@@ -1112,6 +1158,9 @@ export function planPath(
     return fixedMults && !base.includes(fixedMults[k]) ? [fixedMults[k], ...base] : base;
   };
   const optsFree = (g: number) => {
+    // 2바퀴(360°, U턴)는 지나온 타일로 되돌아가 겹친다 — 다른 배율이 있으면 피한다
+    const noU = mults.filter((m) => g * m >= 0.5 - 1e-9 && g * m <= 1.75 + 1e-9);
+    if (noU.length) return noU;
     const ms = mults.filter((m) => g * m >= 0.5 - 1e-9 && g * m <= 2 + 1e-9);
     if (ms.length) return ms;
     const sharp = mults.filter((m) => g * m >= 0.25 - 1e-9 && g * m <= 2 + 1e-9);
