@@ -22,6 +22,10 @@ export interface AutoFxInput {
   tileBpm: number[];
   /** 팔레트 고르기용 */
   seed?: number;
+  /** 정해 둔 팔레트 (예: 레벨의 지금 색에서 만든 것 — `paletteFrom`) */
+  palette?: Palette;
+  /** 연출 양: 0 약하게(드랍만 마디 첫 박 펄스·번쩍임 약하게) · 1 보통 · 2 강하게(드랍은 박마다, 벌스도 반 마디) */
+  amount?: 0 | 1 | 2;
 }
 
 export interface AutoFxResult {
@@ -30,7 +34,7 @@ export interface AutoFxResult {
   bgColor: string;
 }
 
-interface Palette {
+export interface Palette {
   track: string;
   bg: string;
   drop: string;
@@ -52,7 +56,9 @@ export const FX_PALETTES: Palette[] = [
 export function autoEffects(inp: AutoFxInput): AutoFxResult {
   const { form, bpm, first, times, tileBpm } = inp;
   const beat = 60 / bpm;
-  const pal = FX_PALETTES[Math.abs(Math.floor(inp.seed ?? bpm * 7)) % FX_PALETTES.length];
+  const pal = inp.palette ?? FX_PALETTES[Math.abs(Math.floor(inp.seed ?? bpm * 7)) % FX_PALETTES.length];
+  const amount = inp.amount ?? 1;
+  const flashK = amount === 0 ? 0.6 : amount === 2 ? 1.25 : 1;
   const n = times.length;
   const lastT = times[n - 1];
   const out: Action[] = [];
@@ -118,7 +124,7 @@ export function autoEffects(inp: AutoFxInput): AutoFxResult {
         break;
       }
       case 'verse': {
-        put(T, { type: 'Flash', color: '#ffffff', opacity: 0.25, endOpacity: 0 }, sec(2));
+        put(T, { type: 'Flash', color: '#ffffff', opacity: 0.25 * flashK, endOpacity: 0 }, sec(2));
         put(T, { type: 'Camera', zoom: 1, rotation: 0, ease: 'outQuad' }, sec(2));
         put(T, { type: 'Background', color: pal.bg }, sec(2));
         recolor(pal.track, 'standard', 1);
@@ -135,7 +141,7 @@ export function autoEffects(inp: AutoFxInput): AutoFxResult {
         break;
       }
       case 'drop': {
-        put(T, { type: 'Flash', color: '#ffffff', opacity: 0.5, endOpacity: 0 }, sec(2));
+        put(T, { type: 'Flash', color: '#ffffff', opacity: Math.min(0.7, 0.5 * flashK), endOpacity: 0 }, sec(2));
         put(T, { type: 'Camera', zoom: 0.94, rotation: 0, ease: 'outQuad' }, sec(1));
         put(T, { type: 'Background', color: pal.bgDrop }, sec(1));
         recolor(pal.drop, 'neon', 0.5);
@@ -166,7 +172,7 @@ export function autoEffects(inp: AutoFxInput): AutoFxResult {
       }
     }
     // 드랍이 아닌 벌스에도 마디 첫 박에 약한 펄스
-    if (s.kind === 'verse') pulses(s, 1, 1.035, 'verse');
+    if (s.kind === 'verse' && amount > 0) pulses(s, 1, 1.035, 'verse');
     void next;
   });
   if (bloomOn) put(lastT, { type: 'Bloom', enabled: false });
@@ -178,12 +184,15 @@ export function autoEffects(inp: AutoFxInput): AutoFxResult {
    * 프레이즈(4마디) 첫 박에는 회전을 ±4°로 번갈아.
    */
   function pulses(s: SongSection, base: number, peak: number, mode: 'drop' | 'verse') {
-    const minGap = mode === 'drop' ? (bpm > 165 ? 2 : 1) : 4;
+    const minGap = mode === 'drop' ? (amount === 0 ? 4 : bpm > 165 ? 2 : 1) : amount === 2 ? 2 : 4;
     let last = -Infinity;
     for (let k = s.start + 1; k < s.end; k++) {
       const inBar = (((k - form.barPhase) % 4) + 4) % 4;
       const kick = form.kick[k] ?? 0;
-      const want = inBar === 0 || (mode === 'drop' && ((inBar === 2 && kick >= 0.35) || kick >= 0.85));
+      const want =
+        inBar === 0 ||
+        (amount > 0 && mode === 'drop' && ((inBar === 2 && kick >= 0.35) || kick >= 0.85 || (amount === 2 && kick >= 0.4))) ||
+        (amount === 2 && mode === 'verse' && inBar === 2);
       if (!want || k - last < minGap) continue;
       last = k;
       const T = at(k);
@@ -203,4 +212,29 @@ export function autoEffects(inp: AutoFxInput): AutoFxResult {
 
   out.sort((a, b) => a.floor - b.floor || (a.delay ?? 0) - (b.delay ?? 0));
   return { actions: out, trackColor: pal.track, bgColor: pal.bg };
+}
+
+/** 레벨의 지금 트랙·배경 색으로 팔레트 만들기 (드랍 = 밝게, 쉼 = 어둡게·채도 낮게) */
+export function paletteFrom(track: string, bg: string): Palette {
+  const rgb = (h: string) => {
+    const m = /^#?([0-9a-f]{6})/i.exec(h.trim());
+    const v = m ? parseInt(m[1], 16) : 0xdebb7b;
+    return [(v >> 16) & 255, (v >> 8) & 255, v & 255];
+  };
+  const hex = (c: number[]) => '#' + c.map((x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('');
+  const mix = (a: number[], b: number[], t: number) => a.map((x, i) => x + (b[i] - x) * t);
+  const t = rgb(track);
+  const b = rgb(bg);
+  const grey = (c: number[]) => {
+    const l = (c[0] + c[1] + c[2]) / 3;
+    return [l, l, l];
+  };
+  return {
+    track: hex(t),
+    bg: hex(b),
+    drop: hex(mix(t, [255, 255, 255], 0.35)),
+    calm: hex(mix(mix(t, grey(t), 0.5), [0, 0, 0], 0.35)),
+    bgDrop: hex(mix(b, t, 0.12)),
+    bgCalm: hex(mix(b, [0, 0, 0], 0.5)),
+  };
 }
