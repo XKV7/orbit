@@ -1535,6 +1535,8 @@ export class EditorScreen implements Screen {
 
   private async exportZipFile(): Promise<void> {
     this.reportSave(await download(`${this.fileBase()}.zip`, exportZip(this.pkg), 'application/zip'));
+    const n = new Set(this.pkg.blobs?.values() ?? []).size;
+    if (n) toast(`큰 파일 ${n}개(배경 동영상·큰 묶음의 그림)는 메모리 때문에 zip에 넣지 않았어요 — 원래 zip을 같이 보관해 주세요.`, 6000);
   }
 
   private reportSave(r: SaveResult): void {

@@ -3,7 +3,7 @@ import type { FirebaseApp } from 'firebase/app';
 import type { Auth, User } from 'firebase/auth';
 import type { Firestore } from 'firebase/firestore';
 import { parseLevelJson, serializeLevel } from '../core/level';
-import { findFile, findSong, levelFileNames, packageFromFiles, type LevelPackage } from '../levels/package';
+import { findBlob, findFile, findSong, levelFileNames, packageFromFiles, type LevelPackage } from '../levels/package';
 import { firebaseConfig, onlineAvailable } from './config';
 
 /**
@@ -223,6 +223,8 @@ export function referencedFiles(pkg: LevelPackage): { name: string; data: Uint8A
   const out: { name: string; data: Uint8Array }[] = [];
   for (const n of names) {
     if (!n || out.some((o) => o.name === n)) continue;
+    // Blob으로 둔 큰 파일은 올리지 않는다 (files엔 크기 읽기용 머리말만 있다)
+    if (findBlob(pkg, n)) continue;
     const d = n === pkg.level.settings.songFile ? findSong(pkg.files, n) : findFile(pkg.files, n);
     if (d) out.push({ name: n, data: d });
   }
