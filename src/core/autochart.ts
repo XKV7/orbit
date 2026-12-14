@@ -2,6 +2,9 @@ import { defaultMeta, defaultSettings } from './level';
 import { degToRad, flipDir, normDeg, TILE_LEN } from './math';
 import { estimateTempo, FRAME_LAG, HOP, onsetEnvelope } from './tempo';
 import { detectOnsets } from './onset';
+import { compileChart } from './chart';
+import { autoEffects } from './autofx';
+import { analyzeForm, type SongForm } from './songform';
 import type { Action, Dir, LevelData } from './types';
 
 /**
@@ -25,6 +28,8 @@ export interface AutoOptions {
   songFile?: string;
   /** '원곡 그대로' 민감도 (0~1). */
   sensitivity?: number;
+  /** 곡 구조에 맞춘 자동 연출 (카메라·번쩍임·트랙 색 등, 기본 켜짐) */
+  effects?: boolean;
 }
 
 export interface AutoResult {
@@ -331,7 +336,7 @@ export interface StyledPlan extends PathPlan {
  * 꾸민 길이 꾸미지 않은 길보다 더 겹치면 동타부터 빼고 다시.
  * hitBeats[i] = i+1번 타일을 치는 박, accents[i] = 그 소리 세기 (없으면 박 위치로).
  */
-export function planStyled(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn?: boolean[], bpm = 120, maxBpm = 250): StyledPlan {
+export function planStyled(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn?: boolean[], bpm = 120, maxBpm = 250, secMult?: (beat: number) => number): StyledPlan {
   const acc0 = accents ?? hitBeats.map((b) => (Math.abs(b / 16 - Math.round(b / 16)) < 1e-6 ? 1 : Math.abs(b / 4 - Math.round(b / 4)) < 1e-6 ? 0.5 : 0.1));
   const onGrid = (b: number, unit: number) => Math.abs(b / unit - Math.round(b / unit)) < 1e-6;
   const straight = (t: number) => Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
@@ -407,7 +412,9 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
       for (let j = k; j < gaps.length; j++) if (gaps[j] > 0) return gaps[j];
       return 1;
     };
-    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 8, ms) : gaps.map(() => 1);
+    // 구간 배율 (secMult): 촘촘하지 않은 곡에서 박 = 180°(곧은 길)만 이어지지 않게 — 드랍·벌스는 1.5배(1박 270°·반박 135°)
+    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 8, ms) : gaps.map((_, k) => secMult?.(hb[k]) ?? 1);
+    const coarseMs = [...new Set(fixed)];
     const same = (i: number, j: number) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b);
     const spikes = spikeSet(zero);
     const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))), spike: spikeTurn(bpm), spikes };
@@ -416,7 +423,7 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
     let best: { p: PathPlan; path: number[]; score: number } | null = null;
     for (const la of [12, 24, 40]) {
       for (const d of ['CW', 'CCW'] as Dir[]) {
-        const p = planPath(gaps, d, la, fixed, fine ? ms : [1], extra);
+        const p = planPath(gaps, d, la, fixed, fine ? ms : coarseMs, extra);
         const path = layoutFixed(p.turns, p.twirls, p.dir);
         let changes = 0;
         for (let k = 1; k < p.mults.length; k++) if (p.mults[k] !== p.mults[k - 1]) changes++;
@@ -489,14 +496,95 @@ export function layoutBest(intervals: number[]): { path: number[]; twirls: numbe
   return best!;
 }
 
+/**
+ * 곡 템포·첫 박: onset으로 고르고(pickTempo·scanTempo — '원곡 그대로'와 같은 방법) 회귀로 다듬는다.
+ * 사람이 만든 원작 맵 26개와 대조: 예전 '보통·어려움'의 파형 자기상관(처음 90초만, 0.02 BPM 단위)은 BPM이
+ * 0.3~0.4 틀리거나(3분이면 반 박 넘게 밀림) 2/3·4/3배로 잡혀 사람 맵 박자 격자에 평균 68%만 맞았고,
+ * 이 방법은 95% (원곡 그대로 방식만 쓴 것은 90% — 위상이 16분 한 칸·수 ms 어긋난 곡이 있었다).
+ */
+export function songTempo(onsets: { t: number; s: number }[], est: { bpm: number; offset: number } | null): { bpm: number; first: number } | null {
+  const strong = onsets.filter((o) => o.s >= 1.2).map((o) => o.t);
+  const times = strong.length >= 16 ? strong : onsets.map((o) => o.t);
+  if (times.length < 8) return est ? { bpm: est.bpm, first: est.offset } : null;
+  let best = est ? pickTempo(times, est.bpm, est.offset) : null;
+  const seed = scanTempo(times, 70, 240, 1)[0];
+  if (seed && (!best || seed.score > gridFit(times, best.bpm).score * 1.4 + 0.02)) {
+    const q = 60 / seed.bpm / 4;
+    let alt: ReturnType<typeof pickTempo> | null = null;
+    for (let j = 0; j < 4; j++) {
+      const c = pickTempo(times, seed.bpm, seed.phase + j * q, 70, 240, [1]);
+      if (!alt || c.cost < alt.cost) alt = c;
+    }
+    best = alt;
+  }
+  if (!best) return null;
+  return refineTempo(onsets, best.bpm, best.first);
+}
+
+/** 박 길이·위상을 16분 격자 위 onset들로 회귀해 다듬고, 정박 위상(16분 네 자리)을 소리 세기로 확인한다. */
+export function refineTempo(onsets: { t: number; s: number }[], bpm: number, first: number): { bpm: number; first: number } {
+  let beat = 60 / bpm;
+  let f = first;
+  // 앞부분부터 창을 넓혀 가며 (처음 BPM이 0.05 틀려도 3분 뒤엔 16분 한 칸 가까이 밀려 다른 격자에 붙는다)
+  const t0 = onsets.length ? onsets[0].t : 0;
+  for (const [win, tol] of [
+    [30, 0.03],
+    [60, 0.025],
+    [120, 0.02],
+    [240, 0.015],
+    [Infinity, 0.012],
+    [Infinity, 0.012],
+  ] as const) {
+    const q = beat / 4;
+    let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const o of onsets) {
+      if (o.t > t0 + win) break;
+      const g = Math.round((o.t - f) / q);
+      if (Math.abs(o.t - (f + g * q)) > tol) continue;
+      const w = Math.min(o.s, 4);
+      sw += w; sx += w * g; sy += w * o.t; sxx += w * g * g; sxy += w * g * o.t;
+    }
+    const den = sw * sxx - sx * sx;
+    if (sw < 8 || Math.abs(den) < 1e-9) break;
+    const b = (sw * sxy - sx * sy) / den;
+    if (!(b > 0) || Math.abs(b * 4 - beat) > beat * 0.01) break;
+    beat = b * 4;
+    f = (sy - b * sx) / sw;
+  }
+  // 정박: 16분 네 자리 중 소리가 확실히 더 몰리는 자리 (킥·스네어) — 비슷하면 그대로
+  const q = beat / 4;
+  const acc = [0, 0, 0, 0];
+  for (const o of onsets) {
+    const g = Math.round((o.t - f) / q);
+    if (Math.abs(o.t - (f + g * q)) <= 0.015) acc[((g % 4) + 4) % 4] += Math.min(o.s, 4);
+  }
+  let j = 0;
+  for (let k = 1; k < 4; k++) if (acc[k] > acc[j]) j = k;
+  if (acc[j] >= acc[0] * 1.15) f += j * q;
+  f = ((f % beat) + beat) % beat;
+  let out = 60 / beat;
+  if (Math.abs(out - Math.round(out)) < 0.012) out = Math.round(out);
+  return { bpm: Math.round(out * 1000) / 1000, first: f };
+}
+
+/** 레벨에 자동 연출을 붙인다 (곡 구조 기준). 트랙·배경 색도 팔레트로 바꾼다. */
+export function withEffects(level: LevelData, form: SongForm, bpm: number, first: number, seed: number): LevelData {
+  const ch = compileChart(level);
+  const fx = autoEffects({ form, bpm, first, times: ch.times, tileBpm: ch.tiles.map((t) => t.bpm), seed });
+  const actions = [...level.actions, ...fx.actions].sort((a, b) => a.floor - b.floor);
+  return { ...level, settings: { ...level.settings, trackColor: fx.trackColor, bgColor: fx.bgColor }, actions };
+}
+
 export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoOptions = {}): AutoResult | null {
   const diff = opts.difficulty ?? 'normal';
-  if (diff === 'full') return autoChartFull(samples, sampleRate, { bpm: opts.bpm, offset: opts.offset, title: opts.title, songFile: opts.songFile, sensitivity: opts.sensitivity });
+  if (diff === 'full') return autoChartFull(samples, sampleRate, { bpm: opts.bpm, offset: opts.offset, title: opts.title, songFile: opts.songFile, sensitivity: opts.sensitivity, effects: opts.effects });
   const cfg = DIFF_CFG[diff];
-  const est =
-    opts.bpm && opts.bpm > 0
-      ? { bpm: opts.bpm, offset: opts.offset ?? 0 }
-      : estimateTempo(samples, sampleRate);
+  let est: { bpm: number; offset: number } | null = opts.bpm && opts.bpm > 0 ? { bpm: opts.bpm, offset: opts.offset ?? 0 } : null;
+  const onsets = detectOnsets(samples, sampleRate, { sensitivity: 0.55, minGap: 0.05 });
+  if (!est) {
+    const t = songTempo(onsets, estimateTempo(samples, sampleRate));
+    if (t) est = { bpm: t.bpm, offset: t.first };
+  }
   if (!est) return null;
   const bpm = est.bpm;
   const beat = 60 / bpm;
@@ -548,7 +636,9 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     for (let t = t0 + 0.25 * beat; t < t1 - 0.2 * beat; t += 0.05) min = Math.min(min, lvl(t));
     return min !== Infinity && min >= start * 0.55;
   };
-  return levelFromHits(picked, bpm, first, {
+  const form = analyzeForm(samples, sampleRate, bpm, first, onsets);
+  const res = levelFromHits(picked, bpm, first, {
+    form,
     minBeats: cfg.minBeats,
     minGapSec: cfg.minGapSec,
     style: STYLE_LEVEL[diff],
@@ -560,6 +650,42 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     difficulty: cfg.diff,
     previewStart: Math.max(0, (samples.length / sampleRate) * 0.3),
   });
+  if (res && opts.effects !== false) res.level = withEffects(res.level, form, bpm, first, fxSeed(samples, bpm));
+  return res;
+}
+
+/**
+ * 구간별 공전 배율: 사람 맵은 곧은 길이 30~46%인데, 정박·반박만 있는 자동 채보(보통·어려움)는 90% 넘게 곧은 줄이었다.
+ * 드랍·벌스·빌드업은 1.5배(1박 = 270° 직각, 반박 = 135°)로 꺾고, 인트로·쉼·끝은 그대로(곧게) 둔다.
+ */
+export function sectionMult(form: SongForm, bpm: number, hits: number[] = []): (beat: number) => number {
+  // 구간마다 배율 하나: 1.5배(1박 270°·반박 135°)가 먼저, 안 되면 0.75배(1박 135°·반박 67.5°·2박 270°).
+  // 일시 공전(Pause)이 새로 생기거나(박 × 배율 > 2) 67.5°보다 뾰족해지면 그 배율은 쓰지 않는다. 너무 빠른 공전(260 BPM 초과)도.
+  const pick = (s: (typeof form.sections)[number]): number => {
+    const gaps: number[] = [];
+    for (let i = 1; i < hits.length; i++) if (hits[i] >= s.start && hits[i] < s.end) gaps.push(hits[i] - hits[i - 1]);
+    if (!gaps.length) return 1;
+    for (const m of [1.5, 0.75]) {
+      if (bpm * m > 260) continue;
+      const ok = gaps.every((g) => g <= 1e-9 || ((g * m <= 2 + 1e-9 || g > 2 + 1e-9) && g * m >= 0.375 - 1e-9));
+      if (ok) return m;
+    }
+    return 1;
+  };
+  const ms = form.sections.map((s) => pick(s));
+  return (b) => {
+    const i = form.sections.findIndex((x) => b >= x.start && b < x.end);
+    if (i < 0) return 1;
+    const s = form.sections[i];
+    if (s.kind === 'drop' || s.kind === 'build') return ms[i];
+    // 벌스는 4마디마다 번갈아 (곧은 길과 꺾인 길이 섞이게 — 사람 맵은 곧은 길 30~46%)
+    if (s.kind === 'verse') return Math.floor((b - s.start) / 16) % 2 === 1 ? ms[i] : 1;
+    return 1;
+  };
+}
+
+function fxSeed(samples: Float32Array, bpm: number): number {
+  return Math.round(samples.length / 997 + bpm * 13);
 }
 
 /** 음량 포락선 (RMS, hop초 간격) */
@@ -602,6 +728,8 @@ export function levelFromHits(
     accent?: (b: number) => number;
     /** b0~b1 동안 소리가 이어지는지 (길게 끄는 음 → 홀드) */
     sustain?: (b0: number, b1: number) => boolean;
+    /** 곡 구조: 드랍·벌스는 길 모양을 꺾는다 (박 = 270°) */
+    form?: SongForm;
   } = {},
 ): AutoResult | null {
   const beat = 60 / bpm;
@@ -645,7 +773,7 @@ export function levelFromHits(
   const intervals = hits.map((b, i) => b - (i === 0 ? 0 : hits[i - 1]));
 
   // 원작 맵처럼 꾸며 배치 (동타·트윌·빠른 구간 속도 변경)
-  const st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm);
+  const st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;
@@ -687,6 +815,8 @@ export interface FullOptions {
   title?: string;
   songFile?: string;
   onProgress?: (r: number) => void;
+  /** 자동 연출 (기본 켜짐) */
+  effects?: boolean;
 }
 
 /** 쪼갤 단위 후보 (단순한 것부터). */
@@ -1097,21 +1227,8 @@ export function autoChartFull(samples: Float32Array, sampleRate: number, opts: F
   let bpm = est.bpm;
   let first = est.offset;
   if (!given) {
-    const strongTimes = onsets.filter((o) => o.s >= 1.2).map((o) => o.t);
-    const times = strongTimes.length >= 16 ? strongTimes : onsets.map((o) => o.t);
-    let best = pickTempo(times, bpm, first);
-    // 파형 추정이 엉뚱할 때: onset 격자 스캔의 최고 봉우리가 훨씬 잘 맞으면 그쪽 (16분 위상 → 정박 위상 4가지 중 선택)
-    const seed = scanTempo(times, 70, 240, 1)[0];
-    if (seed && seed.score > gridFit(times, best.bpm).score * 1.4 + 0.02) {
-      const q = 60 / seed.bpm / 4;
-      let alt: ReturnType<typeof pickTempo> | null = null;
-      for (let j = 0; j < 4; j++) {
-        const c = pickTempo(times, seed.bpm, seed.phase + j * q, 70, 240, [1]); // 스캔이 이미 격자 적합도로 고른 템포
-        if (!alt || c.cost < alt.cost) alt = c;
-      }
-      best = alt!;
-    }
-    ({ bpm, first } = best);
+    const t = songTempo(onsets, est);
+    if (t) ({ bpm, first } = t);
   }
   const beat = 60 / bpm;
   while (first < 1) first += beat;
@@ -1267,8 +1384,10 @@ export function autoChartFull(samples: Float32Array, sampleRate: number, opts: F
     difficulty: 10,
     previewStart: Math.round(Math.max(0, (samples.length / sampleRate) * 0.3) * 10) / 10,
   };
+  let level: LevelData = { version: 1, meta, settings, path: lay.path, actions };
+  if (opts.effects !== false) level = withEffects(level, analyzeForm(samples, sampleRate, bpm, first, onsets), bpm, first, fxSeed(samples, bpm));
   return {
-    level: { version: 1, meta, settings, path: lay.path, actions },
+    level,
     bpm,
     offset: settings.offset,
     tiles: lay.path.length + 1,

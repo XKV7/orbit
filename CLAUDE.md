@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (280개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (283개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 280개 통과)
+npx vitest run         # 테스트 (현재 283개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -71,6 +71,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
   - `types.ts` 레벨 형식(LevelData, Action 유니온), `level.ts` 검증(`validateLevel`, `FILTER_NAMES`, `ACTION_TYPES`)
   - `chart.ts` 레벨 → 타일 위치·박·시각 (`compileChart`, `orbiterAngle`, MultiPlanet 3행성 −60°, 홀드 길이 `holdLen`/`holdEnd`, 조건 연출 키 `condKey`), `math.ts` (`tilePositions`, `TILE_LEN = 100`)
   - `timeline.ts` 연출 상태(`VisualTimeline`: 카메라 축별 채널·필터 `filters` 맵(배경 층은 `bg:` 접두사)·장식·타일 오프셋(`offsetRanges`)·트랙 애니메이션 `tileAnimAt`·조건 연출 `trigger`)
+  - `autochart.ts` 음원 → 자동 채보 (`songTempo`·`refineTempo` 템포, `planStyled` 길, `sectionMult` 구간 배율, `withEffects`), `songform.ts` 곡 구조(구간·세기 `analyzeForm`), `autofx.ts` 자동 연출(`autoEffects`)
   - `judge.ts` 판정 (`adofaiWindows` = 원작 각도 기준, `judgeError`, `OverloadTracker` = 과부하·멀티프레스 게이지), `stats.ts` 통계(정확도·절대정확도 `xAccuracy`·무적 모드 카운트·멀티프레스 수)
 - `src/levels/` — `adofai.ts` 원작 `.adofai` → ORBIT 변환기(가장 큼, 원작 이벤트 대부분이 여기서 우리 액션으로 바뀜), `package.ts` zip/폴더 패키지·파일 찾기·여러 .adofai 중 고르기, `library.ts`/`store.ts` 저장
 - `src/render/` — `stage.ts`(Pixi 앱, 레이어: backPlane[bg+backWorld] / worldWrap[world] / overlay, 필터 적용, 잔상, 화질 자동 조절 `adaptQuality`, 고주사율 60fps 고정 `adaptRate`), `track.ts`(타일, 스타일 orbit/standard/neon/basic/neonlight, 격자로 화면 근처 타일만), `planets.ts`(행성 2·3개), `decorations.ts`(장식·입자·가림막·텍스처 메모리 예산), `screenfx.ts`(화면 필터 셰이더(GLSL)·빛 번짐·충격파), `shapes.ts`(타일 모양)
@@ -170,6 +171,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #153 **자동 채보 업그레이드** (사용자: '사람이 짠 맵처럼 효과들이 적당히 어우러져 보기 좋고 싱크도 맞게', 불만: 길 모양·곡 흐름·이벤트). 드라이브 원작 맵 26개(10MB 이하, 음원 포함)로 대조 — 사람 맵 타일 시각이 정답 ① **싱크**: '보통·어려움'은 파형 자기상관(처음 90초, 0.02 BPM 단위)이라 BPM이 0.3~0.4 틀리거나(3분이면 반 박 밀림) 2/3·4/3배 → 사람 맵 박 격자에 68%만 맞았다. 모든 난이도를 onset 기반 템포(`songTempo` = 원곡 그대로의 pickTempo·scanTempo) + 회귀 다듬기(`refineTempo`: 16분 격자 위 onset으로 박 길이·위상, 30→60→120→240초→전체로 창을 넓힘, 정박은 소리 세기가 1.15배 넘게 몰린 16분 자리, 0.012 안이면 정수 BPM)로 → 격자 적합 95%, 보통 난이도 타일이 사람 타일 30ms 안 44%→75% ② **곡 구조** (`songform.ts`): 박마다 저·중·고음 에너지·onset 밀도 → 2·4마디 창 앞뒤 거리(경계 세기)의 봉우리를 마디 첫 박에서 골라 구간, 마디 세기 백분위로 드랍(상위 40%)·쉼·벌스, 드랍 앞 = 빌드업, 앞뒤 조용한 곳 = 인트로·끝. 사람 맵 연출(번쩍임·필터·색 등) 1박 안에 경계가 있는 비율 31% (아무 마디 20%) ③ **자동 연출** (`autofx.ts`, 사람 맵 통계: 카메라 분당 중앙값 39 — 순간 확대 → 1박 동안 되돌리는 펄스, 회전 ±10° 이내, 번쩍임 분당 6, 빌드업 In 이징 줌): 시작 TrackAnim(8박 앞 서서히·2박 뒤 사라짐), 인트로 당겼다 풀기, 벌스 번쩍임 25%·마디 첫 박 약한 펄스, 빌드업 내내 당기기 + 마지막 4박 흰 빛 차오름, 드랍 번쩍임 50%·네온 트랙·Bloom·(센 드랍) 흔들림·마디/반 마디 강세 펄스·4마디마다 회전 ±4° 번갈아, 쉼 검은 번쩍임·줌 아웃·비네트, 끝 줌 아웃·마지막 4박 검게. 팔레트 6개(ORBIT 자체 색)에서 곡마다 하나. 지연·길이는 그 타일 BPM 박으로 적음(속도 변경 뒤에도 곡 시각 그대로). 생성 결과 카메라 분당 40~87·번쩍임 2~4 ④ **길 모양** (`sectionMult`): 정박·반박만인 보통·어려움은 90% 넘게 곧은 줄(사람 28~47%) → 드랍·빌드업(벌스는 4마디마다 번갈아)에 구간 배율 1.5(1박 270°·반박 135°) 또는 0.75(1박 135°·반박 67.5°·2박 270°) — 새 일시 공전이 생기거나 67.5°보다 뾰족해지거나 260 BPM 넘으면 안 씀 → 곧은 길 20~57%·트윌 100타일당 9~33·속도 변경 1~6·겹침 0. 화면: 레벨 선택 '음원으로 레벨 만들기'에 '연출 넣기 / 타일만' 질문, 에디터 자동 생성에 '연출도 넣기' 체크(`orbit.editor.autoFx`, 켜면 팔레트 트랙·배경 색으로). 테스트 3개(`tests/autofx.test.ts`: 158.925 BPM 다듬기·조용한/큰 구간 드랍 찾기·연출 이벤트 검사·드랍 첫 박 번쩍임 시각). 브라우저: Tomori·My Piano Is Escaping 생성 맵 스크린샷(135° 굽은 길·드랍 네온), 레벨 선택 흐름. `scripts/lib.mjs`는 ORBIT zip(경고 창 없음)도 기다리지 않게. 분석 방법: 드라이브 zip → ffmpeg로 22050Hz 모노 f32 → vitest 임시 테스트(저장소 밖으로 옮겨 둘 것)에서 convertAdofai+compileChart 타일 시각과 autoChart 결과 비교.
 - #152 레벨 카드에 체크포인트 횟수·판정 난이도가 안 뜸 (사용자 태블릿 캡처: '최고 정확도 89.14%'만): 기록 동기화(`src/online/sync.ts`)가 정확도 숫자(`best`)만 보내 다른 기기에서 받은 기록·#141/#144 이전 기록은 cp·난이도가 없었다 → users 문서에 `bestRec` {acc, cp, diff}(`allRecords`)도 올리고, 받을 때 `mergeRecords`가 순위 순서(`betterRecord`: 체크포인트 적은 순 → 정확도)로 합침(같은 기록이면 모르는 난이도만 채움). 예전 형식 `best`는 이 기기에 없는 레벨만 채움(예전엔 높은 정확도를 골라 체크포인트 쓴 기록이 0회 기록을 덮을 수 있었다). firestore.rules users 키에 `bestRec`. cp 0은 괄호 없이 표시(의도). 예전 기록은 다시 플레이하거나 그 기록을 가진 기기가 새 버전으로 로그인하면 표시. 테스트 2개(`tests/best-sync.test.ts`), 에뮬레이터: bestRec 쓰기 허용·모르는 키 거부.
 - #151 에디터 플레이테스트 'Array buffer allocation failed' / `createBuffer(1, 5821017, 22050) failed` (사용자 태블릿 캡처, 큰 맵): 버퍼(23MB)가 커서가 아니라 **탭 메모리가 이미 차 있었다** — 되돌리기 기록이 고칠 때마다 레벨 JSON 전체(QuomodocunquizE 3.3M자)를 300개까지 쌓았다(30번 고치면 JS 힙 15→132MB, 300번이면 1GB 넘음). → `src/core/undo.ts` `DeltaStack`: 바로 다음 상태와 앞·뒤 같은 글자를 빼고 가운데만 저장(`makeDelta`/`applyDelta`), 글자 수 한도(2400만)·300개를 넘으면 오래된 것부터 버림. 레벨을 통째로 바꾸는 곳(불러오기·녹화)은 `markUndo`로 남겨 두고 다음 편집·되돌리기 때 차이로(`flushUndo`). 합성 비트도 배열을 만들어 복사하지 않고 AudioBuffer 채널에 바로 씀(`synthBeatLength`, 메모리 절반). 측정(QuomodocunquizE, 헤드리스): 30번 고친 뒤 132→22MB, 300번 25MB, 플레이테스트 4번 왕복 28MB로 그대로(플레이테스트 자체는 새지 않음). 브라우저: 회전·타일 추가·범위 붙여넣기 뒤 전부 되돌리기 = 원래와 같은 글자, 다시 실행 = 마지막과 같음. 테스트 3개(`tests/undo.test.ts`). 사용자 질문 '구글 드라이브 106TB로 저장 못 하나' → 저장 공간이 아니라 RAM 문제라 드라이브로는 안 됨(파일 백업·공유 용도로는 가능, 원하면 따로).
 - #150 에디터 **보관함** (사용자: 복사한 걸 저장해 다른 레벨에서도): 범위 탭 '보관함' — 범위(없으면 복사한 것·선택 타일)를 이름 붙여 저장(`promptBox` 새 모달), 목록마다 붙여넣기(선택 타일 뒤, `pasteAfter` 그대로 — 공전 방향 맞춤)·이름 바꾸기·지우기, 파일로 내보내기/가져오기(`orbit-library.orbit-clips.json`, 다른 기기로 옮기기 — 파일 이름은 영문: 한글이면 브라우저가 'download'로 저장하는 경우가 있었다). 저장은 기기 localStorage `orbit.editor.clips.v1`(가득 차면 안내). 형식·검사는 `src/core/clips.ts`(`validClip`: 각도 숫자 배열·이벤트 종류·타일 번호 범위 확인, 모르는 이벤트는 버림). 테스트 2개, 브라우저: 저장 → 새 레벨 → 새로고침 → 붙여넣기(같은 모양 5~8번) → 내보내기 → 지우기 → 가져오기.

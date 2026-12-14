@@ -318,10 +318,15 @@ export class SelectScreen implements Screen {
       if (!s) return;
       sens = Number(s);
     }
+    const fx = await choiceBox('연출', '곡의 인트로·빌드업·드랍을 찾아 원작 맵처럼 카메라·번쩍임·트랙 색을 자동으로 넣을까요?', [
+      { value: 'on', label: '연출 넣기', hint: '카메라 펄스·구간마다 번쩍임·드랍은 네온 트랙' },
+      { value: 'off', label: '타일만', hint: '연출 없이 길만' },
+    ]);
+    if (!fx) return;
     toast(d === 'full' ? '소리를 하나하나 분석하는 중… (긴 곡은 몇 초 걸려요)' : '곡을 분석하는 중…', 2500);
     await new Promise((r) => setTimeout(r, 30));
     try {
-      const { pkg, summary } = await packageFromSong(file, d, sens);
+      const { pkg, summary } = await packageFromSong(file, d, sens, fx === 'on');
       library.add(pkg);
       this.sel = null;
       this.select(pkg);
