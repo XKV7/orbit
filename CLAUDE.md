@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (288개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (289개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -52,7 +52,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 288개 통과)
+npx vitest run         # 테스트 (현재 289개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -171,6 +171,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #157 실리룸 zip이 #156 뒤에도 '파일 읽기가 30초 동안 멈췄어요 (위치 470MB)' (사용자 캡처): zip 목차는 파일 끝에 있는데, **안드로이드 크롬은 고른 파일의 뒤쪽 조각을 바로 읽지 못하고 앞에서부터 훑는 듯** — 끝(470MB)을 읽는 데 30초 넘게 걸렸다. → `readZip`을 **처음부터 끝까지 한 번만 순서대로 읽는 스트림 방식**으로(`blob.stream()` + fflate `Unzip`/`UnzipInflate`, 항목 머리말을 따라감, 큰 동영상·안의 zip은 32MB마다 Blob으로 넘김, 청크 읽기 30초 멈춤 감시), 이 방식으로 못 푸는 zip만 예전 목차 방식(`readZipRandom`). 진행 표시는 'OO.zip 여는 중… 120 / 493MB'. 한계: 스트림 방식에선 압축 안 한 큰 동영상도 파일 조각이 아니라 Blob으로 복사돼 크롬 브라우저 프로세스 메모리를 씀(440MB 동영상 zip: 렌더러 최고 313MB·브라우저 520MB, 예전 목차 방식은 렌더러 285·브라우저 101). 테스트 1개(slice·통째로 읽기를 막은 Blob으로도 풀림), 브라우저: 안의 zip 385MB 714MB·동영상 zip 재생·영상 시각 일치.
 - #156 실리룸 zip(493MB)을 #154 뒤에도 에디터에서 고르면 '아무 반응 없음', 다시 고르려 하면 '파일 선택 창이 안 열렸나요?' 안내 (사용자 캡처): 읽는 동안 화면에 아무 표시가 없었고(첫 읽기가 끝나지 않은 채 다음 선택 창도 안 열림), 항목마다 조각을 따로 읽어(그림 수천 장이면 수천 번 — 안드로이드는 조각 읽기가 느림) 오래 걸렸다. → `readZip`이 항목을 위치 순으로 32MB 창에 이어 읽어 그 안에서 자름(창보다 큰 항목만 따로), 조각 읽기가 30초 넘게 안 끝나면 `ZipStallError`로 오류 창(멈춘 위치 MB), 진행 알림(`ZipProgress` → `filesFromList(list, onProgress)` → 에디터·레벨 선택의 `statusToast` 'OO.zip 여는 중… n / N'). **zip 안의 zip**: 바깥에 레벨 파일이 없으면 안의 zip(Blob으로 둠, 압축 안 한 항목이면 파일 조각 그대로)을 2단계까지 열기 — 맵을 폴더째 zip으로 한 번 더 싸서 배포한 경우(예전엔 레벨 선택 '레벨 파일을 찾을 수 없습니다', 에디터는 그림만 더함). 시험: 바깥 zip(압축 안 함) 안에 그림 2500장(385MB)+.adofai를 넣은 zip — 예전 빌드 '레벨 파일 없음', 새 빌드 진행 표시 후 5.9초에 열림(Pixel 7 흉내, 렌더러 최고 820MB — 그림 바이트 자체). 테스트 1개(안의 zip·진행 알림 301개). 실제 실리룸 zip 내용은 못 봄(드라이브 10MB 제한).
 - #155 에디터 **'자동 → 연출만 꾸미기'** (사용자: 곡으로 채보 만들기는 나중에 더 손보고, 연출만 꾸며 주는 기능): 타일·박자 이벤트는 그대로 두고 음원의 곡 구조(#153 `analyzeForm`)에 맞춰 연출(#153 `autoEffects`)만 넣는다 — `decorateLevel`(autochart.ts). 박 격자는 레벨 BPM·첫 박이 곡에 맞으면(회귀 다듬기로 1% 안·격자 적합이 곡 템포의 85% 이상) 그것을, 아니면 곡에서 찾은 템포. 묻는 것 셋: 양(약하게 = 드랍 마디 첫 박만·번쩍임 0.6배 / 보통 / 강하게 = 드랍 박마다·벌스 반 마디·번쩍임 1.25배, `AutoFxInput.amount`), 지금 연출 이벤트(`FX_TYPES` = Camera·Flash·RecolorTrack·Background·Filter·Bloom·Shake·TrackAnim)가 있으면 지우고 새로/그대로 두고 더하기, 색(지금 트랙·배경 색 바탕 `paletteFrom` — 드랍은 밝게·쉼은 어둡고 채도 낮게 / 어울리는 팔레트로 바꾸기). 한 번에 commit이라 Ctrl+Z로 되돌림. 음원 없으면 안내. 테스트 1개(`tests/autofx.test.ts`: 길·Twirl·SetSpeed 그대로, 색 유지, 지우고 새로·팔레트, 강하게 ≥ 약하게 카메라). 브라우저: My Piano Is Escaping 자동 채보에서 연출을 뺀 zip → 메뉴 → 보통·지우고 새로·지금 색 → '연출 231개 (구간 7개 · 예전 연출 1개 지움)'.
 - #154 큰 zip(493MB, `[노가다 크루] Silentroom - 1KXYZØ_realfix.zip`)을 태블릿 에디터에서 열면 '브라우저가 이 파일을 읽을 권한을 잃었어요' (사용자 캡처 — 파일은 다운로드 폴더에 다 받아진 상태): 권한이 아니라 **메모리** — 고르자마자 파일 전체를 복사(#108 `snapshot`)하고, 다시 zip 전체를 ArrayBuffer로 읽어 fflate `unzipSync`로 전부 풀어 1GB 넘게 필요했고 크롬이 읽기를 NotReadableError로 실패시켰다. → `src/levels/lazyzip.ts` `readZip`: 중앙 디렉터리만 읽고 항목마다 `Blob.slice`로 그 부분만 읽어 풀기(zip64·UTF-8 이름 표시, 못 읽으면 예전 방식). **24MB 넘는 동영상은 바이트로 들지 않고 Blob**(`LevelPackage.blobs` — 압축 안 한 항목은 원본 파일 조각 그대로, 압축한 항목은 `Inflate`로 조금씩 풀어 32MB마다 Blob으로 이어 붙임), `fileUrl`이 `findBlob`으로 찾음. zip 아닌 큰 동영상 파일도 Blob 그대로. `snapshot`은 64MB 넘는 파일은 복사 안 함. 에디터 자동 저장에 blobs도(IndexedDB `EditorFilesSave.blobs`), 온라인 올리기의 '큰 파일 빼고 올리기' 목록에 blobs 동영상도. `songFromZip`도 readZip. 측정(`scripts/memory.mjs`, Pixel 7 흉내, 레벨+음원+440MB 동영상 zip): 렌더러 최고 1528→285MB, 브라우저 프로세스 880→101MB. 진짜 동영상(30MB, 압축 안 함·압축함 zip 둘 다)으로 배경 영상 재생·시각 일치 확인. 안내 문구에 '수백 MB면 메모리 부족일 수 있음' 추가. 테스트 3개(`tests/lazyzip.test.ts`). `scripts/memory.mjs`는 ORBIT zip(경고 창 없음)이면 20초만 기다림.

@@ -1,4 +1,4 @@
-import { Inflate, inflateSync, unzipSync } from 'fflate';
+import { Inflate, inflateSync, unzipSync, Unzip, UnzipInflate } from 'fflate';
 
 /**
  * zip을 통째로 메모리에 읽지 않고 파일(Blob)에서 필요한 조각만 잘라 읽어 푼다.
@@ -140,7 +140,7 @@ async function inflateToBlob(blob: Blob, start: number, comp: number, type: stri
   return acc;
 }
 
-/** 진행 알림: 끝낸 항목 수, 전체 항목 수, 지금 항목 이름 */
+/** 진행 알림: 읽은 바이트, 전체 바이트, 지금 항목 이름 */
 export type ZipProgress = (done: number, total: number, name: string) => void;
 
 /**
@@ -148,7 +148,7 @@ export type ZipProgress = (done: number, total: number, name: string) => void;
  * 작은 항목은 32MB 창으로 이어 읽어(항목마다 따로 읽으면 그림 수천 장 zip이 아주 느렸다) 그 안에서 잘라 쓴다.
  * 형식을 못 읽으면(이상한 zip) 예전처럼 통째로 읽어 fflate로 푼다.
  */
-export async function readZip(
+export async function readZipRandom(
   blob: Blob,
   keepAsBlob: (name: string, size: number) => boolean = () => false,
   mimeOf: (name: string) => string = () => '',
@@ -183,7 +183,7 @@ export async function readZip(
     const now = Date.now();
     if (onProgress && (now - lastTick > 150 || k === list.length)) {
       lastTick = now;
-      onProgress(k, list.length, en.name);
+      onProgress(en.offset, blob.size, en.name);
       // 화면이 진행 표시를 그릴 틈
       await new Promise((r) => setTimeout(r, 0));
     }
@@ -200,5 +200,113 @@ export async function readZip(
     // 창의 일부를 그대로 들고 있으면 창(32MB)이 통째로 남는다 → 압축 안 한 항목은 복사
     files.set(en.name, en.method === 0 ? raw.slice() : inflateSync(raw, { out: new Uint8Array(en.size) }));
   }
+  return { files, blobs };
+}
+
+/**
+ * zip을 처음부터 끝까지 **한 번만 순서대로** 읽으며 푼다 (파일 앞쪽 항목 머리말을 따라감, 목차를 먼저 읽지 않음).
+ * 안드로이드 크롬은 고른 파일의 뒤쪽 조각을 바로 읽지 못하고 앞에서부터 훑는 듯해, 목차가 있는 끝(470MB)을
+ * 읽는 데 30초 넘게 걸렸다(실리룸 zip 493MB). 큰 동영상·안의 zip은 바이트로 들지 않고 32MB마다 Blob으로 넘긴다.
+ * 이 방식으로 못 푸는 zip(압축 안 한 항목 + 크기를 뒤에 적는 방식 등)은 목차 방식(readZipRandom)으로.
+ */
+export async function readZip(
+  blob: Blob,
+  keepAsBlob: (name: string, size: number) => boolean = () => false,
+  mimeOf: (name: string) => string = () => '',
+  onProgress?: ZipProgress,
+): Promise<ZipContents> {
+  try {
+    return await readZipStream(blob, keepAsBlob, mimeOf, onProgress);
+  } catch (e) {
+    if (e instanceof ZipStallError || (e as { name?: string }).name === 'NotReadableError') throw e;
+    return readZipRandom(blob, keepAsBlob, mimeOf, onProgress);
+  }
+}
+
+async function readZipStream(
+  blob: Blob,
+  keepAsBlob: (name: string, size: number) => boolean,
+  mimeOf: (name: string) => string,
+  onProgress?: ZipProgress,
+): Promise<ZipContents> {
+  const files = new Map<string, Uint8Array>();
+  const blobs = new Map<string, Blob>();
+  let error: Error | null = null;
+  let current = '';
+  let count = 0;
+  const uz = new Unzip((f) => {
+    if (f.name.endsWith('/')) return;
+    count++;
+    current = f.name;
+    const big = keepAsBlob(f.name, f.originalSize ?? Infinity);
+    const type = big ? mimeOf(f.name) : '';
+    let parts: Uint8Array[] = [];
+    let partBytes = 0;
+    let acc: Blob | null = big ? new Blob([], { type }) : null;
+    f.ondata = (err, chunk, final) => {
+      if (err) {
+        error = err;
+        return;
+      }
+      if (chunk.length) {
+        parts.push(chunk);
+        partBytes += chunk.length;
+      }
+      if (acc && (partBytes >= 32 * 1048576 || final)) {
+        acc = new Blob([acc, ...(parts as Uint8Array<ArrayBuffer>[])], { type });
+        parts = [];
+        partBytes = 0;
+      }
+      if (!final) return;
+      if (acc) blobs.set(f.name, acc);
+      else if (parts.length === 1) files.set(f.name, parts[0]);
+      else {
+        const out = new Uint8Array(partBytes);
+        let o = 0;
+        for (const p of parts) {
+          out.set(p, o);
+          o += p.length;
+        }
+        files.set(f.name, out);
+      }
+    };
+    if (f.compression !== 0 && f.compression !== 8) {
+      error = new Error(`지원하지 않는 압축 방식(${f.compression === 99 ? '암호 걸린 zip' : f.compression}): ${f.name}`);
+      return;
+    }
+    f.start();
+  });
+  uz.register(UnzipInflate);
+  const reader = blob.stream().getReader();
+  let read = 0;
+  let lastTick = 0;
+  for (;;) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stall = new Promise<never>((_, rej) => {
+      timer = setTimeout(() => rej(new ZipStallError(read)), READ_STALL_MS);
+    });
+    let r: ReadableStreamReadResult<Uint8Array>;
+    try {
+      r = await Promise.race([reader.read(), stall]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (r.done) {
+      uz.push(new Uint8Array(0), true);
+      break;
+    }
+    read += r.value.length;
+    uz.push(r.value);
+    if (error) throw error;
+    const now = Date.now();
+    if (onProgress && now - lastTick > 150) {
+      lastTick = now;
+      onProgress(read, blob.size, current);
+      await new Promise((res) => setTimeout(res, 0));
+    }
+  }
+  if (error) throw error;
+  if (count === 0) throw new Error('zip 항목을 찾지 못함');
+  onProgress?.(blob.size, blob.size, current);
   return { files, blobs };
 }
