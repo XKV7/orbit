@@ -64,11 +64,12 @@ describe('자동 레벨 생성', () => {
     expect(chart.tiles.some((t) => Math.abs(t.beats - 0.5) < 1e-6)).toBe(true);
   });
 
-  it('난이도가 올라갈수록 반박이 많다', () => {
+  it('난이도가 올라갈수록 1박보다 짧은 간격이 많다', () => {
     const halfRatio = (d: 'easy' | 'normal' | 'hard') => {
       const c = compileChart(autoChart(song, SR, { difficulty: d })!.level);
       const ts = c.tiles.slice(0, -1);
-      return ts.filter((t) => Math.abs(t.beats - 0.5) < 1e-6).length / ts.length;
+      const beat = 60 / bpm;
+      return ts.filter((t) => t.duration < beat * 0.75).length / ts.length;
     };
     const [e, n, h] = [halfRatio('easy'), halfRatio('normal'), halfRatio('hard')];
     expect(e).toBeLessThanOrEqual(n);
@@ -186,11 +187,11 @@ describe('세밀한 난이도 (16분음표·셋잇단)', () => {
   });
 
   it('빠른 곡에서는 너무 촘촘한 격자를 자동으로 뺀다', () => {
-    // 200BPM: 16분 = 75ms < 120ms → 16분 격자 제외
+    // 200BPM: 16분 = 75ms < 85ms(매우 어려움 최소 간격) → 16분 격자 제외
     const beats: number[] = [];
     for (let k = 0; k < 40; k++) for (const b of [0, 0.25, 0.5, 1, 1.5, 2, 2.75, 3]) beats.push(k * 4 + b);
     const song = kickSong(200, 1, beats, 1 + (40 * 4 * 60) / 200 + 2);
     const c = compileChart(autoChart(song, SR, { difficulty: 'expert', bpm: 200, offset: 1 })!.level);
-    expect(Math.min(...c.tiles.slice(0, -1).filter((t) => !t.midspin).map((t) => t.duration))).toBeGreaterThanOrEqual(0.12 - 1e-6);
+    expect(Math.min(...c.tiles.slice(0, -1).filter((t) => !t.midspin).map((t) => t.duration))).toBeGreaterThanOrEqual(0.085 - 1e-6);
   });
 });
