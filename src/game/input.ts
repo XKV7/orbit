@@ -30,14 +30,17 @@ export class InputCollector {
         e.preventDefault();
         return;
       }
-      // 브라우저 기본 동작(스크롤, 탭 이동 등) 억제. 새로고침·개발자 도구 같은 조합은 허용.
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d+$/.test(e.key)) e.preventDefault();
+      // 게임 중에는 Esc 말고 모든 키의 브라우저 동작(스크롤·새로고침·확대·찾기·F키·Alt 메뉴 등)을 막는다 —
+      // 키보드를 막 치다 엉뚱한 기능이 눌리지 않게. (Ctrl+W·Alt+Tab·윈도우 키처럼 브라우저·OS가 먼저 가져가는 것은
+      // 전체 화면에서만 Keyboard Lock으로 막힌다)
+      e.preventDefault();
       if (this.held.has(e.code)) return;
       this.held.add(e.code);
       this.queue.push({ kind: 'down', ts: e.timeStamp, id: e.code });
       this.onAny?.();
     };
     const ku = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' && !isTyping(e.target)) e.preventDefault(); // Alt 떼기 = 메뉴 막대 등
       if (!this.held.delete(e.code)) return;
       this.queue.push({ kind: 'up', ts: e.timeStamp, id: e.code });
     };
@@ -61,15 +64,29 @@ export class InputCollector {
       for (const id of this.held) this.queue.push({ kind: 'up', ts: now, id });
       this.held.clear();
     };
-    window.addEventListener('keydown', kd);
-    window.addEventListener('keyup', ku);
+    // 오른쪽 클릭 메뉴·Ctrl+휠 확대도 게임 중엔 막음
+    const cm = (e: Event) => e.preventDefault();
+    const wh = (e: WheelEvent) => {
+      if (e.ctrlKey) e.preventDefault();
+    };
+    window.addEventListener('keydown', kd, { capture: true });
+    window.addEventListener('keyup', ku, { capture: true });
+    window.addEventListener('contextmenu', cm);
+    window.addEventListener('wheel', wh, { passive: false });
+    lockKeys(true);
+    const fs = () => lockKeys(true);
+    document.addEventListener('fullscreenchange', fs);
     window.addEventListener('pointerdown', pd);
     window.addEventListener('pointerup', pu);
     window.addEventListener('pointercancel', pu);
     window.addEventListener('blur', blur);
     this.offs.push(
-      () => window.removeEventListener('keydown', kd),
-      () => window.removeEventListener('keyup', ku),
+      () => window.removeEventListener('keydown', kd, { capture: true }),
+      () => window.removeEventListener('keyup', ku, { capture: true }),
+      () => window.removeEventListener('contextmenu', cm),
+      () => window.removeEventListener('wheel', wh),
+      () => document.removeEventListener('fullscreenchange', fs),
+      () => lockKeys(false),
       () => window.removeEventListener('pointerdown', pd),
       () => window.removeEventListener('pointerup', pu),
       () => window.removeEventListener('pointercancel', pu),
@@ -96,6 +113,20 @@ export class InputCollector {
 
   clear(): void {
     this.queue = [];
+  }
+}
+
+/**
+ * 전체 화면일 때 Keyboard Lock(크롬 계열)으로 Ctrl+W·Alt+Tab·윈도우 키 같은 시스템 단축키도 게임 입력으로 받는다.
+ * Esc는 페이지로 오고(일시정지), 전체 화면 나가기는 Esc를 길게 누르기. 지원하지 않으면 아무것도 안 함.
+ */
+function lockKeys(on: boolean): void {
+  const kb = (navigator as Navigator & { keyboard?: { lock?: () => Promise<void>; unlock?: () => void } }).keyboard;
+  try {
+    if (on && document.fullscreenElement) void kb?.lock?.()?.catch(() => {});
+    else kb?.unlock?.();
+  } catch {
+    /* 지원 안 함 */
   }
 }
 
