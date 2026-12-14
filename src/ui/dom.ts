@@ -196,6 +196,7 @@ export function fileReadError(e: unknown, name?: string): string[] {
       `${name ? name + ' — ' : ''}브라우저가 이 파일을 읽을 권한을 잃었어요.`,
       '구글 드라이브·클라우드 앱에서 바로 고르거나, 아직 내려받는 중이거나, 고른 뒤 파일이 옮겨지면 생겨요.',
       '파일을 기기(다운로드 폴더)에 저장한 뒤 거기서 다시 골라 주세요.',
+      '이미 저장한 파일인데도 그렇다면 파일이 너무 커서(수백 MB) 기기 메모리가 모자랐을 수 있어요 — 파일 크기를 알려 주세요.',
     ];
   return [err?.message ?? String(e)];
 }
@@ -209,7 +210,9 @@ async function snapshot(list: FileList, keep: boolean): Promise<File[] | null> {
   const arr = [...list];
   if (keep) return arr;
   try {
-    return await Promise.all(arr.map(async (f) => new File([await f.arrayBuffer()], f.name, { type: f.type, lastModified: f.lastModified })));
+    // 큰 파일(64MB 넘게, 대개 그림·동영상이 든 zip)은 복사하지 않는다 — 493MB zip을 통째로 메모리에 읽다
+    // 태블릿 크롬이 NotReadableError로 실패했다. 큰 zip은 readZip이 필요한 조각만 잘라 읽는다.
+    return await Promise.all(arr.map(async (f) => (f.size > 64 * 1048576 ? f : new File([await f.arrayBuffer()], f.name, { type: f.type, lastModified: f.lastModified }))));
   } catch (e) {
     await alertBox('파일을 읽을 수 없습니다', fileReadError(e, arr.length === 1 ? arr[0].name : undefined));
     return null;

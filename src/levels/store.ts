@@ -20,6 +20,8 @@ export interface EditorLevelSave {
 export interface EditorFilesSave {
   id: string;
   files: [string, Uint8Array][];
+  /** 큰 동영상 (Blob 그대로 — IndexedDB가 담을 수 있다) */
+  blobs?: [string, Blob][];
 }
 
 function open(): Promise<IDBDatabase> {
