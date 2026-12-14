@@ -315,7 +315,10 @@ export class PlayScreen implements Screen, GameHud {
 const ORDER: Judgment[] = ['perfect', 'earlyPerfect', 'latePerfect', 'early', 'late', 'tooEarly', 'miss'];
 
 export class ResultScreen implements Screen {
+  /** 결과 화면이 뜬 직후의 키는 무시 — 플레이하며 치던 키가 바로 재시도·나가기로 눌리지 않게 */
+  private shownAt = 0;
   private key = (e: KeyboardEvent) => {
+    if (e.repeat || performance.now() - this.shownAt < 1000) return;
     if (e.key === 'Escape') void show(this.opts.back());
     else if (e.key === 'Enter' || e.key === 'r' || e.key === 'R') this.retry();
   };
@@ -384,6 +387,7 @@ export class ResultScreen implements Screen {
         ),
       ),
     );
+    this.shownAt = performance.now();
     window.addEventListener('keydown', this.key);
   }
 
