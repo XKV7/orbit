@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { allBests, applyRemoteSettings, mergeBests, settings, submitBest } from '../src/game/settings';
 
 describe('설정·기록 동기화 병합', () => {
-  it('기록은 레벨마다 높은 쪽', () => {
+  it('예전 형식(숫자만) 기록은 이 기기에 없는 레벨만 채움', () => {
     submitBest('a', 90);
     submitBest('b', 70);
     expect(mergeBests({ a: 80, b: 95, c: 50, bad: Number.NaN })).toBe(true);
-    expect(allBests()).toMatchObject({ a: 90, b: 95, c: 50 });
+    expect(allBests()).toMatchObject({ a: 90, b: 70, c: 50 });
     expect(allBests().bad).toBeUndefined();
     expect(mergeBests({ a: 10 })).toBe(false);
   });

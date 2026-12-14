@@ -200,6 +200,8 @@ export interface UserData {
   settings?: Record<string, unknown>;
   settingsAt?: number;
   best?: Record<string, number>;
+  /** 최고 기록 전체 (정확도·체크포인트 횟수·판정 난이도) — best는 예전 버전 호환용 숫자만 */
+  bestRec?: Record<string, { acc: number; cp: number; diff?: string }>;
 }
 
 export async function loadUserData(uid: string): Promise<UserData> {

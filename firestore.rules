@@ -99,7 +99,7 @@ service cloud.firestore {
     match /users/{uid} {
       allow read, delete: if signedIn() && request.auth.uid == uid;
       allow create, update: if signedIn() && request.auth.uid == uid
-        && request.resource.data.keys().hasOnly(['nickname', 'settings', 'settingsAt', 'best']);
+        && request.resource.data.keys().hasOnly(['nickname', 'settings', 'settingsAt', 'best', 'bestRec']);
     }
   }
 }
