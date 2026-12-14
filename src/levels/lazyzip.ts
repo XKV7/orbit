@@ -19,11 +19,13 @@ const u32 = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] <<
 const u64 = (b: Uint8Array, o: number) => u32(b, o) + u32(b, o + 4) * 2 ** 32;
 
 /** 조각 읽기가 이만큼 끝나지 않으면 멈춘 것으로 보고 오류 (예전엔 화면에 아무 반응 없이 기다렸다) */
-export const READ_STALL_MS = 30000;
+// 30초로는 짧았다: 태블릿에서 실리룸 zip(493MB)은 첫 조각이 오기까지 30초 넘게 걸렸다 (멈춘 게 아니라 느림).
+// 기다리는 동안 경과 시간을 보여 주고, 3분 동안 한 조각도 안 오면 그때 오류.
+export const READ_STALL_MS = 180000;
 
 export class ZipStallError extends Error {
   constructor(at: number) {
-    super(`파일 읽기가 ${READ_STALL_MS / 1000}초 동안 멈췄어요 (위치 ${Math.round(at / 1048576)}MB)`);
+    super(`파일 읽기가 ${READ_STALL_MS / 60000}분 동안 멈췄어요 (위치 ${Math.round(at / 1048576)}MB)`);
     this.name = 'ZipStallError';
   }
 }

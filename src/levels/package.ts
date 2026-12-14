@@ -6,7 +6,7 @@ import type { LevelData } from '../core/types';
 import { audio } from '../audio/engine';
 import { synthBeatLength, synthBeatTrack } from '../audio/beatTrack';
 import { convertAdofai, parseLenientJson } from './adofai';
-import { readZip, type ZipProgress } from './lazyzip';
+import { readZip, ZipStallError, type ZipProgress } from './lazyzip';
 
 /** 레벨 패키지: 레벨 JSON + 음원 + 부가 파일. */
 export interface LevelPackage {
@@ -354,8 +354,22 @@ export async function filesFromList(list: FileList | File[], onProgress?: (msg: 
   const isLevel = (k: string) => /\.(adofai|json)$/i.test(k) && !k.includes('__MACOSX');
   /** zip 하나 풀기. 안의 zip은 Blob으로 두었다가, 레벨 파일이 바깥에 없을 때만 그 안을 연다 (zip 안에 zip으로 묶어 배포한 맵) */
   const openZip = async (blob: Blob, label: string, depth: number): Promise<void> => {
-    const prog: ZipProgress = (done, total) => onProgress?.(`${label} 여는 중… ${Math.round(done / 1048576)} / ${Math.round(total / 1048576)}MB`);
-    const z = await readZip(blob, (n, size) => keepBlob(n, size) || /\.zip$/i.test(n), mimeOf, prog);
+    // 경과 시간도 1초마다 (조각이 늦게 와도 멈춘 게 아님을 알 수 있게 — 태블릿에서 첫 조각까지 30초 넘게 걸렸다)
+    const t0 = Date.now();
+    let last = [0, blob.size];
+    const show = () =>
+      onProgress?.(`${label} 여는 중… ${Math.round(last[0] / 1048576)} / ${Math.round(last[1] / 1048576)}MB (${Math.round((Date.now() - t0) / 1000)}초)`);
+    const prog: ZipProgress = (done, total) => {
+      last = [done, total];
+      show();
+    };
+    const tick = setInterval(show, 1000);
+    let z: Awaited<ReturnType<typeof readZip>>;
+    try {
+      z = await readZip(blob, (n, size) => keepBlob(n, size) || /\.zip$/i.test(n), mimeOf, prog);
+    } finally {
+      clearInterval(tick);
+    }
     const inner: [string, Blob][] = [];
     for (const [k, v] of z.files) files.set(k, v);
     for (const [k, v] of z.blobs) (/\.zip$/i.test(k) ? inner.push([k, v]) : blobs.set(k, v));
@@ -369,6 +383,11 @@ export async function filesFromList(list: FileList | File[], onProgress?: (msg: 
       } catch (e) {
         const n = (e as { name?: string }).name;
         if (n === 'NotReadableError' || n === 'NotFoundError' || n === 'SecurityError') throw e;
+        if (e instanceof ZipStallError)
+          throw new PackageError([
+            `zip 파일을 열 수 없습니다: ${e.message}`,
+            '대신: 내 파일 앱에서 zip을 길게 눌러 "압축 풀기"를 한 뒤, 풀린 폴더 안의 .adofai와 음원·그림 파일을 전부 골라(여러 개 선택) 불러오세요.',
+          ]);
         throw new PackageError([`zip 파일을 열 수 없습니다: ${(e as Error).message}`]);
       }
     } else {
