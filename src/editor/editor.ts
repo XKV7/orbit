@@ -260,6 +260,14 @@ export class EditorScreen implements Screen {
   private estimateMsg = '';
   private autoDiff: AutoDifficulty = 'normal';
   private autoUseCurrent = false;
+  /** 자동 생성에 곡 구조 연출(카메라·번쩍임·트랙 색)도 넣기 */
+  private autoFx = (() => {
+    try {
+      return localStorage.getItem('orbit.editor.autoFx') !== '0';
+    } catch {
+      return true;
+    }
+  })();
   private autoSens = 0.55;
   private recMode: RecordMode = 'smart';
   /** 녹화 '정리' 모드에 넣을 이벤트 (localStorage에 기억) */
@@ -1354,6 +1362,7 @@ export class EditorScreen implements Screen {
       title,
       songFile: s.songFile,
       ...(this.autoUseCurrent ? { bpm: s.bpm, offset: s.offset } : {}),
+      effects: this.autoFx,
     });
     if (!r) {
       void alertBox('자동 생성 실패', ['박을 찾지 못했습니다. BPM·offset을 직접 맞춘 뒤 "현재 BPM·첫 박 사용"을 켜고 다시 시도하거나, 녹화 모드를 쓰세요.']);
@@ -1365,6 +1374,11 @@ export class EditorScreen implements Screen {
     lv.settings.bpm = r.level.settings.bpm;
     lv.settings.offset = r.offset;
     lv.settings.startDirection = r.level.settings.startDirection;
+    // 연출을 넣으면 그 팔레트의 트랙·배경 색으로 (트랙 색 바꾸기 이벤트가 이 색에서 시작한다)
+    if (this.autoFx) {
+      lv.settings.trackColor = r.level.settings.trackColor;
+      lv.settings.bgColor = r.level.settings.bgColor;
+    }
     lv.meta = { ...lv.meta, title, difficulty: r.level.meta.difficulty, previewStart: lv.meta.previewStart || r.level.meta.previewStart };
     this.estimate = { bpm: r.bpm, offset: r.offset, confidence: 1 };
     this.estimateMsg = `자동 생성: ${r.bpm} BPM · 타일 ${r.tiles}개`;
@@ -1434,6 +1448,24 @@ export class EditorScreen implements Screen {
             { class: 'row dim', style: 'font-size:12px' },
             h('input', { type: 'checkbox', id: 'auto-cur', checked: this.autoUseCurrent, onchange: (e: Event) => (this.autoUseCurrent = (e.target as HTMLInputElement).checked) }),
             '현재 BPM·첫 박 사용',
+          ),
+          h(
+            'label',
+            { class: 'row dim', style: 'font-size:12px', title: '곡의 인트로·빌드업·드랍을 찾아 카메라·번쩍임·트랙 색·빛 번짐을 자동으로 넣습니다' },
+            h('input', {
+              type: 'checkbox',
+              id: 'auto-fx',
+              checked: this.autoFx,
+              onchange: (e: Event) => {
+                this.autoFx = (e.target as HTMLInputElement).checked;
+                try {
+                  localStorage.setItem('orbit.editor.autoFx', this.autoFx ? '1' : '0');
+                } catch {
+                  /* 저장 못 해도 이번엔 적용 */
+                }
+              },
+            }),
+            '연출도 넣기 (카메라·번쩍임·색)',
           ),
         ),
         h('label', null, '자동 추정'),

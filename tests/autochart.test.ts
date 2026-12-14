@@ -55,8 +55,11 @@ describe('자동 레벨 생성', () => {
     const recall = inRange.filter((t) => near(t, hitTimes)).length / inRange.length;
     expect(precision).toBeGreaterThan(0.9);
     expect(recall).toBeGreaterThan(0.85);
-    // 이벤트는 겹침 방지용 Twirl만
-    expect(r!.level.actions.every((a) => a.type === 'Twirl')).toBe(true);
+    // 연출을 끄면 이벤트는 길 모양용 Twirl·SetSpeed(구간 배율)만
+    const plain = autoChart(song, SR, { difficulty: 'normal', title: '테스트', effects: false })!;
+    expect([...new Set(plain.level.actions.map((a) => a.type))].filter((t) => t !== 'Twirl' && t !== 'SetSpeed')).toEqual([]);
+    // 연출을 켜면(기본) 카메라·번쩍임 등이 더해지고 레벨 검사도 통과
+    expect(r!.level.actions.some((a) => a.type === 'Camera')).toBe(true);
     // 반박 리듬이 실제로 들어갔는지
     expect(chart.tiles.some((t) => Math.abs(t.beats - 0.5) < 1e-6)).toBe(true);
   });
