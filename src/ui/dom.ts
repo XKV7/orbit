@@ -162,6 +162,13 @@ export function toast(text: string, ms = 2600): void {
   setTimeout(() => el.remove(), ms);
 }
 
+/** 오래 걸리는 일의 진행 표시 (닫을 때까지 남는 토스트). 큰 zip을 열 때 '아무 반응 없음'처럼 보였다. */
+export function statusToast(text: string): { set: (text: string) => void; close: () => void } {
+  const el = h('div', { class: 'toast' }, text);
+  document.body.appendChild(el);
+  return { set: (t) => (el.textContent = t), close: () => el.remove() };
+}
+
 export const DIFFICULTY_CHOICES = [
   { value: 'easy' as const, label: '쉬움', hint: '주로 1박, 가끔 반박' },
   { value: 'normal' as const, label: '보통', hint: '반박 리듬 섞임' },

@@ -6,7 +6,7 @@ import type { LevelData } from '../core/types';
 import { audio } from '../audio/engine';
 import { synthBeatLength, synthBeatTrack } from '../audio/beatTrack';
 import { convertAdofai, parseLenientJson } from './adofai';
-import { readZip } from './lazyzip';
+import { readZip, type ZipProgress } from './lazyzip';
 
 /** 레벨 패키지: 레벨 JSON + 음원 + 부가 파일. */
 export interface LevelPackage {
@@ -334,8 +334,8 @@ export function findSong(files: Map<string, Uint8Array>, name: string): Uint8Arr
 }
 
 /** 사용자가 고른 File 목록(zip, json, 폴더 내용) → 패키지. */
-export async function packageFromFileList(list: FileList | File[]): Promise<LevelPackage> {
-  return packageFromFiles(await filesFromList(list));
+export async function packageFromFileList(list: FileList | File[], onProgress?: (msg: string) => void): Promise<LevelPackage> {
+  return packageFromFiles(await filesFromList(list, onProgress));
 }
 
 /** 바이트로 읽지 않고 Blob으로 둘 파일: 24MB 넘는 동영상 (배경 영상 — 태블릿 메모리) */
@@ -346,18 +346,26 @@ const keepBlob = (name: string, size: number) => size >= BIG_VIDEO && VIDEO_EXT.
  * 고른 파일들 → 이름별 내용 (zip은 풀어서). zip은 통째로 읽지 않고 항목마다 잘라 읽는다(`readZip`) —
  * 493MB zip을 태블릿에서 열다 크롬이 NotReadableError로 실패했다. 큰 동영상은 Blob으로 따로 (packageFromFiles가 받아 감).
  */
-export async function filesFromList(list: FileList | File[]): Promise<Map<string, Uint8Array>> {
+export async function filesFromList(list: FileList | File[], onProgress?: (msg: string) => void): Promise<Map<string, Uint8Array>> {
   const arr = [...list];
   if (arr.length === 0) throw new PackageError(['선택된 파일이 없습니다.']);
   const files = new Map<string, Uint8Array>();
   const blobs = new Map<string, Blob>();
+  const isLevel = (k: string) => /\.(adofai|json)$/i.test(k) && !k.includes('__MACOSX');
+  /** zip 하나 풀기. 안의 zip은 Blob으로 두었다가, 레벨 파일이 바깥에 없을 때만 그 안을 연다 (zip 안에 zip으로 묶어 배포한 맵) */
+  const openZip = async (blob: Blob, label: string, depth: number): Promise<void> => {
+    const prog: ZipProgress = (done, total) => onProgress?.(`${label} 여는 중… ${done} / ${total}`);
+    const z = await readZip(blob, (n, size) => keepBlob(n, size) || /\.zip$/i.test(n), mimeOf, prog);
+    const inner: [string, Blob][] = [];
+    for (const [k, v] of z.files) files.set(k, v);
+    for (const [k, v] of z.blobs) (/\.zip$/i.test(k) ? inner.push([k, v]) : blobs.set(k, v));
+    if (depth < 2 && ![...files.keys()].some(isLevel)) for (const [k, v] of inner) await openZip(v, baseName(k), depth + 1);
+  };
   for (const f of arr) {
     if (lower(f.name).endsWith('.zip')) {
       step('unzip', `${f.name} ${Math.round(f.size / 1048576)}MB`);
       try {
-        const z = await readZip(f, keepBlob, mimeOf);
-        for (const [k, v] of z.files) files.set(k, v);
-        for (const [k, v] of z.blobs) blobs.set(k, v);
+        await openZip(f, f.name, 0);
       } catch (e) {
         const n = (e as { name?: string }).name;
         if (n === 'NotReadableError' || n === 'NotFoundError' || n === 'SecurityError') throw e;
@@ -370,6 +378,7 @@ export async function filesFromList(list: FileList | File[]): Promise<Map<string
         continue;
       }
       step('read', `${f.name} ${Math.round(f.size / 1048576)}MB`);
+      onProgress?.(`${f.name} 읽는 중…`);
       files.set(rel, new Uint8Array(await f.arrayBuffer()));
     }
   }

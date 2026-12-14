@@ -18,8 +18,26 @@ const u16 = (b: Uint8Array, o: number) => b[o] | (b[o + 1] << 8);
 const u32 = (b: Uint8Array, o: number) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
 const u64 = (b: Uint8Array, o: number) => u32(b, o) + u32(b, o + 4) * 2 ** 32;
 
+/** 조각 읽기가 이만큼 끝나지 않으면 멈춘 것으로 보고 오류 (예전엔 화면에 아무 반응 없이 기다렸다) */
+export const READ_STALL_MS = 30000;
+
+export class ZipStallError extends Error {
+  constructor(at: number) {
+    super(`파일 읽기가 ${READ_STALL_MS / 1000}초 동안 멈췄어요 (위치 ${Math.round(at / 1048576)}MB)`);
+    this.name = 'ZipStallError';
+  }
+}
+
 async function bytesOf(blob: Blob, start: number, end: number): Promise<Uint8Array> {
-  return new Uint8Array(await blob.slice(start, end).arrayBuffer());
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stall = new Promise<never>((_, rej) => {
+    timer = setTimeout(() => rej(new ZipStallError(start)), READ_STALL_MS);
+  });
+  try {
+    return new Uint8Array(await Promise.race([blob.slice(start, end).arrayBuffer(), stall]));
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** fflate와 같은 이름 읽기: UTF-8 표시(비트 11)가 있으면 UTF-8, 없으면 latin1 (깨진 이름은 zipNameCandidates가 되살린다) */
@@ -122,33 +140,65 @@ async function inflateToBlob(blob: Blob, start: number, comp: number, type: stri
   return acc;
 }
 
+/** 진행 알림: 끝낸 항목 수, 전체 항목 수, 지금 항목 이름 */
+export type ZipProgress = (done: number, total: number, name: string) => void;
+
 /**
  * zip(Blob/File) → 파일들. keepAsBlob(이름, 크기)가 참인 항목은 Blob으로.
+ * 작은 항목은 32MB 창으로 이어 읽어(항목마다 따로 읽으면 그림 수천 장 zip이 아주 느렸다) 그 안에서 잘라 쓴다.
  * 형식을 못 읽으면(이상한 zip) 예전처럼 통째로 읽어 fflate로 푼다.
  */
-export async function readZip(blob: Blob, keepAsBlob: (name: string, size: number) => boolean = () => false, mimeOf: (name: string) => string = () => ''): Promise<ZipContents> {
+export async function readZip(
+  blob: Blob,
+  keepAsBlob: (name: string, size: number) => boolean = () => false,
+  mimeOf: (name: string) => string = () => '',
+  onProgress?: ZipProgress,
+): Promise<ZipContents> {
   let entries: Entry[];
   try {
     entries = await readDirectory(blob);
-  } catch {
+  } catch (e) {
+    if (e instanceof ZipStallError || (e as { name?: string }).name === 'NotReadableError') throw e;
     const all = unzipSync(new Uint8Array(await blob.arrayBuffer()));
     return { files: new Map(Object.entries(all)), blobs: new Map() };
   }
   const files = new Map<string, Uint8Array>();
   const blobs = new Map<string, Blob>();
-  for (const en of entries) {
-    if (en.name.endsWith('/')) continue;
-    const lh = await bytesOf(blob, en.offset, en.offset + 30);
+  const WIN = 32 * 1048576;
+  let winStart = 0;
+  let win: Uint8Array = new Uint8Array(0);
+  /** [a, b) 바이트: 창 안이면 잘라 쓰고, 아니면 a부터 창을 새로 읽는다 (창보다 큰 항목은 그것만 읽음) */
+  const range = async (a: number, b: number): Promise<Uint8Array> => {
+    if (a >= winStart && b <= winStart + win.length) return win.subarray(a - winStart, b - winStart);
+    if (b - a > WIN) return bytesOf(blob, a, b);
+    winStart = a;
+    win = await bytesOf(blob, a, Math.min(blob.size, a + WIN));
+    return win.subarray(0, b - a);
+  };
+  const list = entries.filter((en) => !en.name.endsWith('/')).sort((x, y) => x.offset - y.offset);
+  let k = 0;
+  let lastTick = 0;
+  for (const en of list) {
+    k++;
+    const now = Date.now();
+    if (onProgress && (now - lastTick > 150 || k === list.length)) {
+      lastTick = now;
+      onProgress(k, list.length, en.name);
+      // 화면이 진행 표시를 그릴 틈
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    const lh = await range(en.offset, en.offset + 30);
     if (u32(lh, 0) !== 0x04034b50) throw new Error(`zip 항목 머리말이 깨짐: ${en.name}`);
     const start = en.offset + 30 + u16(lh, 26) + u16(lh, 28);
-    if (en.method !== 0 && en.method !== 8) throw new Error(`지원하지 않는 압축 방식(${en.method}): ${en.name}`);
+    if (en.method !== 0 && en.method !== 8) throw new Error(`지원하지 않는 압축 방식(${en.method === 99 ? '암호 걸린 zip' : en.method}): ${en.name}`);
     if (keepAsBlob(en.name, en.size)) {
       const type = mimeOf(en.name);
       blobs.set(en.name, en.method === 0 ? blob.slice(start, start + en.comp, type) : await inflateToBlob(blob, start, en.comp, type));
       continue;
     }
-    const raw = await bytesOf(blob, start, start + en.comp);
-    files.set(en.name, en.method === 0 ? raw : inflateSync(raw, { out: new Uint8Array(en.size) }));
+    const raw = await range(start, start + en.comp);
+    // 창의 일부를 그대로 들고 있으면 창(32MB)이 통째로 남는다 → 압축 안 한 항목은 복사
+    files.set(en.name, en.method === 0 ? raw.slice() : inflateSync(raw, { out: new Uint8Array(en.size) }));
   }
   return { files, blobs };
 }

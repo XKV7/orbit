@@ -5,7 +5,7 @@ import { loadPackageAudio, PACKAGE_ACCEPT, packageFromFileList, packageFromSong,
 import { getBest, getBestCp, getBestDiff, JUDGE_NAME, settings } from '../game/settings';
 import { formatRecord } from '../core/record';
 import { ambient } from '../render/stage';
-import { alertBox, choiceBox, confirmBox, pguBadge, DIFFICULTY_CHOICES, fileButton, fileReadError, h, isTyping, SENSITIVITY_CHOICES, show, toast, warnIfHuge, type Screen } from './dom';
+import { alertBox, choiceBox, confirmBox, pguBadge, DIFFICULTY_CHOICES, fileButton, fileReadError, h, isTyping, SENSITIVITY_CHOICES, show, statusToast, toast, warnIfHuge, type Screen } from './dom';
 import { PlayScreen } from './play';
 import { speedSelect } from './speed';
 import { openSongGenerator } from './songgen';
@@ -263,14 +263,17 @@ export class SelectScreen implements Screen {
   }
 
   private async load(files: FileList | File[]): Promise<void> {
+    const st = statusToast('파일 여는 중…');
     try {
-      const pkg = await packageFromFileList(files);
+      const pkg = await packageFromFileList(files, (m) => st.set(m));
+      st.close();
       done('read', 'unzip', 'convert');
       library.add(pkg);
       this.sel = null;
       this.select(pkg);
       if (pkg.warnings.length) await alertBox('불러오기 경고', pkg.warnings);
     } catch (e) {
+      st.close();
       done('read', 'unzip', 'convert');
       const lines = e instanceof PackageError ? e.details : fileReadError(e);
       await alertBox('레벨을 불러올 수 없습니다', lines);
