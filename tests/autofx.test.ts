@@ -86,3 +86,49 @@ describe('자동 채보: 템포 다듬기·곡 구조·연출', () => {
     expect(pulses.every((e) => e.time > dropT && e.time < first + 80 * beat)).toBe(true);
   });
 });
+
+describe('연출만 꾸미기 (decorateLevel)', () => {
+  it('타일·박자 이벤트는 그대로, 연출만 더하거나 바꾼다', async () => {
+    const { decorateLevel } = await import('../src/core/autochart');
+    const bpm = 120;
+    const beat = 0.5;
+    const first = 1;
+    const bars = 40;
+    const n = Math.floor((first + bars * 4 * beat + 1) * SR);
+    const x = new Float32Array(n);
+    for (let k = 0; k < bars * 4; k++) {
+      const loud = k >= 64 && k < 128;
+      const per = loud ? 4 : 1;
+      for (let j = 0; j < per; j++) {
+        const s0 = Math.floor((first + (k + j / per) * beat) * SR);
+        for (let i = 0; i < 0.05 * SR && s0 + i < n; i++) x[s0 + i] += (loud ? 0.8 : 0.15) * Math.exp(-i / (0.01 * SR)) * Math.sin(i * (j ? 1.3 : 0.2));
+      }
+    }
+    const level: LevelData = {
+      version: 1,
+      meta: defaultMeta(),
+      settings: { ...defaultSettings(), bpm, offset: first, trackColor: '#55aaff', bgColor: '#101020' },
+      path: new Array(150).fill(0),
+      actions: [
+        { floor: 10, type: 'Twirl' },
+        { floor: 20, type: 'SetSpeed', multiplier: 2 },
+        { floor: 5, type: 'Flash', color: '#ff0000', opacity: 1 },
+      ],
+    };
+    const add = decorateLevel(level, x, SR, { amount: 1, keepColors: true });
+    expect(add.level.path).toEqual(level.path);
+    expect(add.level.settings.trackColor).toBe('#55aaff');
+    expect(add.level.actions.filter((a) => a.type === 'Twirl' || a.type === 'SetSpeed')).toEqual(level.actions.slice(0, 2));
+    expect(add.level.actions.some((a) => a.type === 'Flash' && a.color === '#ff0000')).toBe(true);
+    expect(add.added).toBeGreaterThan(10);
+    expect(validateLevel(JSON.parse(JSON.stringify(add.level))).ok).toBe(true);
+    // 지우고 새로: 예전 빨간 번쩍임은 없어지고 박자 이벤트는 남는다, 팔레트로 색이 바뀐다
+    const rep = decorateLevel(level, x, SR, { amount: 2, replace: true, keepColors: false });
+    expect(rep.removed).toBe(1);
+    expect(rep.level.actions.some((a) => a.type === 'Flash' && a.color === '#ff0000')).toBe(false);
+    expect(rep.level.actions.filter((a) => a.type === 'Twirl' || a.type === 'SetSpeed')).toHaveLength(2);
+    // 강하게는 보통보다 카메라가 많다
+    const cams = (l: LevelData) => l.actions.filter((a) => a.type === 'Camera').length;
+    expect(cams(rep.level)).toBeGreaterThanOrEqual(cams(decorateLevel(level, x, SR, { amount: 0, replace: true }).level));
+  });
+});

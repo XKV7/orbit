@@ -29,7 +29,7 @@ import { ACTION_TYPES, cloneLevel, emptyLevel, serializeLevel, validateLevel } f
 import { normDeg, TILE_LEN } from '../core/math';
 import { VisualTimeline } from '../core/timeline';
 import { estimateTempo, tapTempo, type TempoEstimate } from '../core/tempo';
-import { ALL_RECORD_EVENTS, autoChart, planRecording, quantizeRecord, type AutoDifficulty, type RecordAllow } from '../core/autochart';
+import { ALL_RECORD_EVENTS, autoChart, decorateLevel, FX_TYPES, planRecording, quantizeRecord, type AutoDifficulty, type RecordAllow } from '../core/autochart';
 import { toMono } from '../audio/mono';
 import type { Action, ActionType, LevelData } from '../core/types';
 import { settings } from '../game/settings';
@@ -1684,6 +1684,48 @@ export class EditorScreen implements Screen {
   }
 
   /** 채보에 맞춰 노래 만들기: 장르를 고르면 타일 치는 순간마다 멜로디가 나오는 곡을 합성해 이 레벨의 음원으로 넣는다. */
+  /** 연출만 꾸미기: 타일·박자는 그대로, 음원의 곡 구조에 맞춰 연출 이벤트만 넣는다 (되돌리기 가능). */
+  private async decorateFx(): Promise<void> {
+    const buf = this.pkg.synthesized ? null : this.pkg.buffer;
+    if (!buf) {
+      void alertBox('음원이 없습니다', ['연출은 곡의 흐름(인트로·빌드업·드랍)을 듣고 넣어요.', '"음원·그림" 메뉴에서 곡을 먼저 넣어 주세요.']);
+      return;
+    }
+    if (this.level.path.length < 8) {
+      void alertBox('타일이 너무 적어요', ['타일을 먼저 만든 뒤 꾸며 주세요.']);
+      return;
+    }
+    const amount = await choiceBox('연출만 꾸미기', '타일·박자는 그대로 두고 곡에 맞춰 카메라·번쩍임·트랙 색·빛 번짐을 넣어요. 얼마나 넣을까요?', [
+      { value: '1', label: '보통', hint: '드랍은 강세마다 카메라 펄스, 구간마다 번쩍임' },
+      { value: '0', label: '약하게', hint: '드랍의 마디 첫 박만, 번쩍임 약하게' },
+      { value: '2', label: '강하게', hint: '드랍은 박마다, 벌스도 반 마디마다' },
+    ]);
+    if (!amount) return;
+    const existing = this.level.actions.filter((a) => FX_TYPES.has(a.type)).length;
+    let replace = false;
+    if (existing > 0) {
+      const r = await choiceBox('지금 있는 연출', `카메라·번쩍임·색·필터 같은 연출 이벤트가 ${existing}개 있어요.`, [
+        { value: 'replace', label: '지우고 새로 꾸미기', hint: '장식·타일 이동·속도 변경 등은 그대로' },
+        { value: 'add', label: '그대로 두고 더하기' },
+      ]);
+      if (!r) return;
+      replace = r === 'replace';
+    }
+    const colors = await choiceBox('색', '트랙·배경 색은 어떻게 할까요?', [
+      { value: 'keep', label: '지금 색 그대로', hint: '지금 트랙 색을 바탕으로 드랍은 밝게, 쉬는 부분은 어둡게' },
+      { value: 'new', label: '어울리는 색으로 바꾸기', hint: '자동 팔레트 (트랙·배경 색이 바뀌어요)' },
+    ]);
+    if (!colors) return;
+    toast('곡을 듣고 구간을 나누는 중…', 2000);
+    await new Promise((r) => setTimeout(r, 30));
+    const r = decorateLevel(this.level, toMono(buf), buf.sampleRate, { amount: Number(amount) as 0 | 1 | 2, replace, keepColors: colors === 'keep' });
+    const lv = cloneLevel(this.level);
+    lv.actions = r.level.actions;
+    lv.settings = { ...lv.settings, trackColor: r.level.settings.trackColor, bgColor: r.level.settings.bgColor };
+    this.commit(lv);
+    toast(`연출 ${r.added}개를 넣었어요 (구간 ${r.sections}개${r.removed ? ` · 예전 연출 ${r.removed}개 지움` : ''}) — Ctrl+Z로 되돌릴 수 있어요`, 4500);
+  }
+
   private async songFromChart(): Promise<void> {
     if (this.chart.finish < 4) {
       toast('타일을 몇 개 더 놓은 뒤 만들어 주세요', 3000);
@@ -1836,6 +1878,7 @@ export class EditorScreen implements Screen {
         this.menu('자동', [
           this.item('음악 자동 생성', () => void this.generateSongLevel(), '음원에서 타일을 자동으로 만들어요'),
           this.item('채보로 노래 만들기', () => void this.songFromChart(), '만든 맵의 타일 치는 순간에 맞춰 곡을 만들어 음원으로 넣어요 (장르 선택)'),
+          this.item('연출만 꾸미기', () => void this.decorateFx(), '타일은 그대로 두고, 곡의 인트로·빌드업·드랍에 맞춰 카메라·번쩍임·트랙 색·빛 번짐을 자동으로 넣어요'),
         ]),
         this.menu('공유', [
           this.item('목록에 추가', () => this.addToLibrary(), '이 기기 레벨 목록에 넣어요'),

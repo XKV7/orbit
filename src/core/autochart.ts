@@ -3,7 +3,7 @@ import { degToRad, flipDir, normDeg, TILE_LEN } from './math';
 import { estimateTempo, FRAME_LAG, HOP, onsetEnvelope } from './tempo';
 import { detectOnsets } from './onset';
 import { compileChart } from './chart';
-import { autoEffects } from './autofx';
+import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
 import type { Action, Dir, LevelData } from './types';
 
@@ -573,6 +573,59 @@ export function withEffects(level: LevelData, form: SongForm, bpm: number, first
   const fx = autoEffects({ form, bpm, first, times: ch.times, tileBpm: ch.tiles.map((t) => t.bpm), seed });
   const actions = [...level.actions, ...fx.actions].sort((a, b) => a.floor - b.floor);
   return { ...level, settings: { ...level.settings, trackColor: fx.trackColor, bgColor: fx.bgColor }, actions };
+}
+
+/** 자동 연출이 넣는 이벤트 종류 (다시 꾸밀 때 지우는 것) */
+export const FX_TYPES = new Set<Action['type']>(['Camera', 'Flash', 'RecolorTrack', 'Background', 'Filter', 'Bloom', 'Shake', 'TrackAnim']);
+
+export interface DecorateOptions {
+  /** 0 약하게 · 1 보통 · 2 강하게 */
+  amount?: 0 | 1 | 2;
+  /** 지금 있는 연출 이벤트(FX_TYPES)를 지우고 새로 */
+  replace?: boolean;
+  /** 레벨의 지금 트랙·배경 색을 바탕으로 (false면 어울리는 팔레트로 바꾼다) */
+  keepColors?: boolean;
+}
+
+/**
+ * 연출만 꾸미기: 타일·박자는 그대로 두고 음원의 곡 구조에 맞춰 연출 이벤트만 넣는다.
+ * 박 격자는 레벨의 BPM·첫 박이 곡에 맞으면 그것을(사람이 맞춰 둔 값), 아니면 곡에서 찾은 템포를 쓴다.
+ * 이벤트는 곡 시각 기준이라 레벨 안에 속도 변경이 있어도 맞다 (지연·길이를 그 타일 BPM 박으로 적음).
+ */
+export function decorateLevel(level: LevelData, samples: Float32Array, sampleRate: number, opts: DecorateOptions = {}): { level: LevelData; added: number; removed: number; sections: number } {
+  const onsets = detectOnsets(samples, sampleRate, { sensitivity: 0.55, minGap: 0.05 });
+  const song = songTempo(onsets, estimateTempo(samples, sampleRate));
+  const times = onsets.filter((o) => o.s >= 1.2).map((o) => o.t);
+  // 레벨 격자 (타일 0 = 박 0)
+  const lvBpm = level.settings.bpm;
+  const lvBeat = 60 / lvBpm;
+  const lv = refineTempo(onsets, lvBpm, ((level.settings.offset % lvBeat) + lvBeat) % lvBeat);
+  const useLevel = !song || (Math.abs(lv.bpm - lvBpm) / lvBpm < 0.01 && gridFit(times, lvBpm).score >= gridFit(times, song.bpm).score * 0.85);
+  const bpm = useLevel ? lvBpm : song!.bpm;
+  let first = useLevel ? level.settings.offset : song!.first;
+  const beat = 60 / bpm;
+  while (first < 0) first += beat;
+  const form = analyzeForm(samples, sampleRate, bpm, first, onsets);
+  const kept = opts.replace ? level.actions.filter((a) => !FX_TYPES.has(a.type)) : level.actions;
+  const base: LevelData = { ...level, actions: kept };
+  const ch = compileChart(base);
+  const keep = opts.keepColors !== false;
+  const fx = autoEffects({
+    form,
+    bpm,
+    first,
+    times: ch.times,
+    tileBpm: ch.tiles.map((t) => t.bpm),
+    seed: fxSeed(samples, bpm),
+    amount: opts.amount ?? 1,
+    palette: keep ? paletteFrom(level.settings.trackColor, level.settings.bgColor) : undefined,
+  });
+  const out: LevelData = {
+    ...base,
+    settings: keep ? base.settings : { ...base.settings, trackColor: fx.trackColor, bgColor: fx.bgColor },
+    actions: [...kept, ...fx.actions].sort((a, b) => a.floor - b.floor),
+  };
+  return { level: out, added: fx.actions.length, removed: level.actions.length - kept.length, sections: form.sections.length };
 }
 
 export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoOptions = {}): AutoResult | null {
