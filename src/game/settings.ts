@@ -208,9 +208,10 @@ export function submitBest(id: string, acc: number, diff?: JudgeDifficulty, cp =
   } catch {
     /* 저장 못 해도 기록은 남긴다 */
   }
-  if (diff) {
+  {
     const d = bestDiffs();
-    d[id] = diff;
+    if (diff) d[id] = diff;
+    else delete d[id]; // 예전 기록의 난이도가 새 기록에 붙지 않게
     try {
       localStorage.setItem(BEST_DIFF_KEY, JSON.stringify(d));
     } catch {
@@ -234,13 +235,71 @@ export function allBests(): Record<string, number> {
   return { ...bests() };
 }
 
+/** 최고 기록 전체 (정확도·체크포인트 횟수·판정 난이도) — 기기 사이 동기화용 */
+export interface BestRecord {
+  acc: number;
+  cp: number;
+  diff?: JudgeDifficulty;
+}
+const DIFFS: readonly JudgeDifficulty[] = ['lenient', 'normal', 'strict'];
+
+export function allRecords(): Record<string, BestRecord> {
+  const out: Record<string, BestRecord> = {};
+  for (const [id, acc] of Object.entries(bests())) {
+    const diff = getBestDiff(id);
+    out[id] = diff ? { acc, cp: getBestCp(id), diff } : { acc, cp: getBestCp(id) };
+  }
+  return out;
+}
+
+/**
+ * 다른 기기의 기록과 합침 — 순위와 같은 순서(체크포인트 적은 순 → 정확도 순)로 나은 쪽.
+ * 같은 기록인데 이 기기만 판정 난이도를 모르면 받아 온 것을 쓴다. 바뀐 게 있으면 true.
+ */
+export function mergeRecords(remote: Record<string, unknown>): boolean {
+  const b = bests();
+  const c = bestCps();
+  const d = bestDiffs();
+  let changed = false;
+  for (const [id, raw] of Object.entries(remote)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const r = raw as Record<string, unknown>;
+    const acc = r.acc;
+    const cp = r.cp;
+    if (typeof acc !== 'number' || !Number.isFinite(acc) || typeof cp !== 'number' || !Number.isInteger(cp) || cp < 0) continue;
+    const diff = DIFFS.includes(r.diff as JudgeDifficulty) ? (r.diff as JudgeDifficulty) : undefined;
+    const local = b[id] === undefined ? null : { acc: b[id], cp: getBestCp(id) };
+    if (!local || betterRecord({ acc, cp }, local)) {
+      b[id] = acc;
+      c[id] = { acc, cp };
+      if (diff) d[id] = diff;
+      else delete d[id];
+      changed = true;
+    } else if (local.acc === acc && local.cp === cp && diff && !d[id]) {
+      d[id] = diff;
+      changed = true;
+    }
+  }
+  if (changed) {
+    storeBests();
+    try {
+      localStorage.setItem(BEST_CP_KEY, JSON.stringify(c));
+      localStorage.setItem(BEST_DIFF_KEY, JSON.stringify(d));
+    } catch {
+      /* 무시 */
+    }
+  }
+  return changed;
+}
+
 /** 다른 기기의 기록과 합침 (레벨마다 높은 쪽). 바뀐 게 있으면 true. */
 export function mergeBests(remote: Record<string, number>): boolean {
   const b = bests();
   let changed = false;
   for (const [k, v] of Object.entries(remote)) {
     if (typeof v !== 'number' || !Number.isFinite(v)) continue;
-    if (b[k] === undefined || v > b[k]) {
+    // 숫자만 있는 예전 형식 — 이 기기 기록이 없을 때만 (체크포인트·난이도를 몰라 순위 순서로 비교할 수 없다)
+    if (b[k] === undefined) {
       b[k] = v;
       changed = true;
     }
