@@ -416,6 +416,7 @@ export class EditorScreen implements Screen {
       refreshed = refreshedAdofai(files, r.level, lv.id);
       pkg = refreshed ?? { id: lv.id, level: r.level, files, builtin: false, warnings: [], imported: lv.imported, source: lv.source };
     }
+    if (fs && fs.id === lv.id && fs.blobs?.length) pkg.blobs = new Map(fs.blobs);
     if (editing !== this.pkg || !this.isScreenActive()) return;
     editing = pkg;
     this.pkg = pkg;
@@ -451,7 +452,7 @@ export class EditorScreen implements Screen {
         if (savedFilesId !== pkg.id) {
           // zip에서 꺼낸 파일은 큰 버퍼의 일부일 수 있다 — 그대로 저장하면 버퍼 전체가 복사되므로 잘라서
           const files: [string, Uint8Array][] = [...pkg.files].map(([k, v]) => [k, v.byteLength === v.buffer.byteLength ? v : v.slice()]);
-          if (await saveEditorFiles({ id: pkg.id, files })) savedFilesId = pkg.id;
+          if (await saveEditorFiles({ id: pkg.id, files, blobs: pkg.blobs ? [...pkg.blobs] : undefined })) savedFilesId = pkg.id;
         }
         await saveEditorLevel({ id: pkg.id, level: serializeLevel(pkg.level), imported: pkg.imported, source: pkg.source, edited: editedSinceLoad });
       })();

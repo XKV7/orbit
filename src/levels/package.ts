@@ -1,11 +1,12 @@
 import { done, step } from '../diag';
-import { strFromU8, unzipSync, zipSync, strToU8 } from 'fflate';
+import { strFromU8, zipSync, strToU8 } from 'fflate';
 import { compileChart } from '../core/chart';
 import { parseLevelJson, serializeLevel } from '../core/level';
 import type { LevelData } from '../core/types';
 import { audio } from '../audio/engine';
 import { synthBeatLength, synthBeatTrack } from '../audio/beatTrack';
 import { convertAdofai, parseLenientJson } from './adofai';
+import { readZip } from './lazyzip';
 
 /** 레벨 패키지: 레벨 JSON + 음원 + 부가 파일. */
 export interface LevelPackage {
@@ -13,6 +14,8 @@ export interface LevelPackage {
   level: LevelData;
   /** 파일 이름 → 바이트 */
   files: Map<string, Uint8Array>;
+  /** 바이트로 들고 있지 않는 큰 파일 (배경 동영상 — 고른 파일의 조각 그대로라 메모리를 안 쓴다) */
+  blobs?: Map<string, Blob>;
   builtin: boolean;
   /** 디코딩된 음원 (캐시). */
   buffer?: AudioBuffer;
@@ -85,8 +88,24 @@ export function zipNameCandidates(name: string): string[] {
   return out;
 }
 
-/** 파일 맵에서 레벨 JSON을 찾아 패키지 생성. */
-export function packageFromFiles(files: Map<string, Uint8Array>, id = newPackageId()): LevelPackage {
+/** filesFromList가 바이트 대신 Blob으로 둔 큰 파일 (그 결과 맵과 짝) */
+const pickedBlobs = new WeakMap<Map<string, Uint8Array>, Map<string, Blob>>();
+
+/** 파일 맵에서 레벨 JSON을 찾아 패키지 생성. 큰 동영상(Blob)은 blobs로 (없으면 filesFromList가 둔 것). */
+export function packageFromFiles(files: Map<string, Uint8Array>, id = newPackageId(), blobs = pickedBlobs.get(files)): LevelPackage {
+  const pkg = packageFromFilesInner(files, id);
+  if (blobs?.size) {
+    const flat = new Map<string, Blob>();
+    for (const [k, v] of blobs) {
+      if (k.includes('__MACOSX')) continue;
+      for (const n of zipNameCandidates(baseName(k))) if (!flat.has(n)) flat.set(n, v);
+    }
+    pkg.blobs = flat;
+  }
+  return pkg;
+}
+
+function packageFromFilesInner(files: Map<string, Uint8Array>, id: string): LevelPackage {
   // 경로 앞 공통 폴더 제거
   const flat = new Map<string, Uint8Array>();
   for (const [k, v] of files) {
@@ -277,17 +296,18 @@ const SONG_EXT = /\.(mp3|wav|ogg|oga|opus|m4a|aac|flac|mp4|m4v|webm|mkv|mov)$/i;
 /** zip 안에 음원/동영상 하나만 들어 있으면 그 파일을 꺼낸다 (mp3를 zip으로 저장한 경우 등). 레벨 파일이 들어 있거나 zip이 아니면 null. */
 export async function songFromZip(file: File): Promise<File | null> {
   if (!lower(file.name).endsWith('.zip')) return null;
-  let entries: Record<string, Uint8Array>;
+  let z: Awaited<ReturnType<typeof readZip>>;
   try {
-    entries = unzipSync(new Uint8Array(await file.arrayBuffer()));
+    z = await readZip(file, keepBlob, mimeOf);
   } catch {
     throw new PackageError([`${file.name}: zip 파일을 열 수 없습니다.`]);
   }
-  const names = Object.keys(entries).filter((n) => !n.endsWith('/') && !n.includes('__MACOSX'));
+  const names = [...z.files.keys(), ...z.blobs.keys()].filter((n) => !n.endsWith('/') && !n.includes('__MACOSX'));
   if (names.some((n) => lower(n).endsWith('.json') || lower(n).endsWith('.adofai'))) return null;
   const song = names.find((n) => SONG_EXT.test(n));
   if (!song) throw new PackageError([`${file.name}: zip 안에 음원 파일이 없습니다.`]);
-  return new File([entries[song] as Uint8Array<ArrayBuffer>], baseName(song));
+  const data = z.files.get(song) ?? z.blobs.get(song)!;
+  return new File([data as Blob], baseName(song));
 }
 
 export function findFile(files: Map<string, Uint8Array>, name: string): Uint8Array | undefined {
@@ -318,29 +338,43 @@ export async function packageFromFileList(list: FileList | File[]): Promise<Leve
   return packageFromFiles(await filesFromList(list));
 }
 
-/** 고른 파일들 → 이름별 내용 (zip은 풀어서). */
+/** 바이트로 읽지 않고 Blob으로 둘 파일: 24MB 넘는 동영상 (배경 영상 — 태블릿 메모리) */
+const BIG_VIDEO = 24 * 1048576;
+const keepBlob = (name: string, size: number) => size >= BIG_VIDEO && VIDEO_EXT.test(name);
+
+/**
+ * 고른 파일들 → 이름별 내용 (zip은 풀어서). zip은 통째로 읽지 않고 항목마다 잘라 읽는다(`readZip`) —
+ * 493MB zip을 태블릿에서 열다 크롬이 NotReadableError로 실패했다. 큰 동영상은 Blob으로 따로 (packageFromFiles가 받아 감).
+ */
 export async function filesFromList(list: FileList | File[]): Promise<Map<string, Uint8Array>> {
   const arr = [...list];
   if (arr.length === 0) throw new PackageError(['선택된 파일이 없습니다.']);
   const files = new Map<string, Uint8Array>();
+  const blobs = new Map<string, Blob>();
   for (const f of arr) {
-    step('read', `${f.name} ${Math.round(f.size / 1048576)}MB`);
-    const data = new Uint8Array(await f.arrayBuffer());
     if (lower(f.name).endsWith('.zip')) {
-      let entries: Record<string, Uint8Array>;
+      step('unzip', `${f.name} ${Math.round(f.size / 1048576)}MB`);
       try {
-        step('unzip', `${f.name} ${Math.round(f.size / 1048576)}MB`);
-        entries = unzipSync(data);
+        const z = await readZip(f, keepBlob, mimeOf);
+        for (const [k, v] of z.files) files.set(k, v);
+        for (const [k, v] of z.blobs) blobs.set(k, v);
       } catch (e) {
+        const n = (e as { name?: string }).name;
+        if (n === 'NotReadableError' || n === 'NotFoundError' || n === 'SecurityError') throw e;
         throw new PackageError([`zip 파일을 열 수 없습니다: ${(e as Error).message}`]);
       }
-      for (const [k, v] of Object.entries(entries)) files.set(k, v);
     } else {
       const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name;
-      files.set(rel, data);
+      if (keepBlob(rel, f.size)) {
+        blobs.set(rel, f);
+        continue;
+      }
+      step('read', `${f.name} ${Math.round(f.size / 1048576)}MB`);
+      files.set(rel, new Uint8Array(await f.arrayBuffer()));
     }
   }
   done('read', 'unzip');
+  if (blobs.size) pickedBlobs.set(files, blobs);
   return files;
 }
 
@@ -467,24 +501,39 @@ export async function download(name: string, data: Uint8Array | string, mime: st
   return 'saved';
 }
 
-/** 패키지 내 이미지 → object URL (캐시). */
-const urlCache = new WeakMap<Uint8Array, string>();
+/** 확장자 → MIME (그림·동영상) */
+function mimeOf(name: string): string {
+  const ext = lower(name).split('.').pop() ?? '';
+  return ext === 'png' ? 'image/png'
+    : ext === 'webp' ? 'image/webp'
+    : ext === 'gif' ? 'image/gif'
+    : ext === 'mp4' || ext === 'm4v' ? 'video/mp4'
+    : ext === 'webm' ? 'video/webm'
+    : ext === 'mov' ? 'video/quicktime'
+    : ext === 'mkv' ? 'video/x-matroska'
+    : 'image/jpeg';
+}
+
+/** 패키지의 큰 파일(Blob)을 이름으로 (findFile과 같은 이름 맞추기) */
+export function findBlob(pkg: LevelPackage, name: string): Blob | undefined {
+  if (!name || !pkg.blobs?.size) return undefined;
+  const b = baseName(name.replace(/\\/g, '/'));
+  const hit = pkg.blobs.get(b);
+  if (hit) return hit;
+  const nb = norm(b);
+  for (const [k, v] of pkg.blobs) if (norm(k) === nb) return v;
+  return undefined;
+}
+
+/** 패키지 내 그림·동영상 → object URL (캐시). */
+const urlCache = new WeakMap<object, string>();
 export function fileUrl(pkg: LevelPackage, name: string): string | null {
-  const d = findFile(pkg.files, name);
+  const d: Uint8Array | Blob | undefined = findFile(pkg.files, name) ?? findBlob(pkg, name);
   if (!d) return null;
   let u = urlCache.get(d);
   if (!u) {
-    const ext = lower(name).split('.').pop() ?? '';
-    const mime =
-      ext === 'png' ? 'image/png'
-      : ext === 'webp' ? 'image/webp'
-      : ext === 'gif' ? 'image/gif'
-      : ext === 'mp4' || ext === 'm4v' ? 'video/mp4'
-      : ext === 'webm' ? 'video/webm'
-      : ext === 'mov' ? 'video/quicktime'
-      : ext === 'mkv' ? 'video/x-matroska'
-      : 'image/jpeg';
-    u = URL.createObjectURL(new Blob([d as Uint8Array<ArrayBuffer>], { type: mime }));
+    const blob = d instanceof Blob ? (d.type ? d : d.slice(0, d.size, mimeOf(name))) : new Blob([d as Uint8Array<ArrayBuffer>], { type: mimeOf(name) });
+    u = URL.createObjectURL(blob);
     urlCache.set(d, u);
   }
   return u;
