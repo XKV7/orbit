@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { countOverlaps, layoutBest, levelFromHits, multiHitCount, overlapsBesidesMultiHits } from '../src/core/autochart';
+import { afterAll, beforeAll } from 'vitest';
+import { countOverlaps, layoutBest, levelFromHits, multiHitCount, overlapsBesidesMultiHits, setLoops } from '../src/core/autochart';
 import { compileChart } from '../src/core/chart';
 
 /** 64마디: 정박 + 가끔 반박, 16박마다 크래시 */
@@ -19,6 +20,9 @@ const spikes = (lv: Parameters<typeof compileChart>[0]) =>
 const accent = (b: number) => (Math.abs(b / 16 - Math.round(b / 16)) < 1e-6 ? 3 : 1);
 
 describe('자동 맵 꾸미기 (원작 맵처럼)', () => {
+  // 겹침 비교는 마법진(일부러 제자리를 도는 묶음) 없이 — 마법진은 따로 시험
+  beforeAll(() => setLoops(false));
+  afterAll(() => setLoops(true));
   it('트윌을 구간마다 더 넣고, 겹침은 늘지 않는다', () => {
     const r = levelFromHits(hits(), 140, 1, { style: 3, accent })!;
     const tws = r.level.actions.filter((a) => a.type === 'Twirl');

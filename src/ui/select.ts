@@ -5,7 +5,7 @@ import { loadPackageAudio, PACKAGE_ACCEPT, packageFromFileList, packageFromSong,
 import { getBest, getBestCp, getBestDiff, JUDGE_NAME, settings } from '../game/settings';
 import { formatRecord } from '../core/record';
 import { ambient } from '../render/stage';
-import { alertBox, choiceBox, confirmBox, pguBadge, DIFFICULTY_CHOICES, fileButton, fileReadError, h, isTyping, SENSITIVITY_CHOICES, show, statusToast, toast, warnIfHuge, type Screen } from './dom';
+import { alertBox, choiceBox, confirmBox, pguBadge, pguChoiceBox, fileButton, fileReadError, h, isTyping, show, statusToast, toast, warnIfHuge, type Screen } from './dom';
 import { PlayScreen } from './play';
 import { speedSelect } from './speed';
 import { openSongGenerator } from './songgen';
@@ -313,23 +313,17 @@ export class SelectScreen implements Screen {
       await alertBox('파일을 열 수 없습니다', e instanceof PackageError ? e.details : [(e as Error).message]);
       return;
     }
-    const d = await choiceBox('음원으로 레벨 만들기', `${file.name}의 리듬을 분석해 타일을 자동으로 만듭니다. (동영상이면 소리만 씁니다) 난이도를 고르세요.`, DIFFICULTY_CHOICES);
+    const d = await pguChoiceBox('음원으로 레벨 만들기', `${file.name}의 리듬을 분석해 타일을 자동으로 만듭니다. (동영상이면 소리만 씁니다) 난이도(PGU)를 고르세요.`);
     if (!d) return;
-    let sens: number | undefined;
-    if (d === 'full') {
-      const s = await choiceBox('원곡 그대로 — 민감도', '곡에서 들리는 소리를 하나하나 타일로 만듭니다. 얼마나 작은 소리까지 잡을까요?', SENSITIVITY_CHOICES);
-      if (!s) return;
-      sens = Number(s);
-    }
     const fx = await choiceBox('연출', '곡의 인트로·빌드업·드랍을 찾아 원작 맵처럼 카메라·번쩍임·트랙 색을 자동으로 넣을까요?', [
       { value: 'on', label: '연출 넣기', hint: '카메라 펄스·구간마다 번쩍임·드랍은 네온 트랙' },
       { value: 'off', label: '타일만', hint: '연출 없이 길만' },
     ]);
     if (!fx) return;
-    toast(d === 'full' ? '소리를 하나하나 분석하는 중… (긴 곡은 몇 초 걸려요)' : '곡을 분석하는 중…', 2500);
+    toast('곡을 분석하는 중…', 2500);
     await new Promise((r) => setTimeout(r, 30));
     try {
-      const { pkg, summary } = await packageFromSong(file, d, sens, fx === 'on');
+      const { pkg, summary } = await packageFromSong(file, d, undefined, fx === 'on');
       library.add(pkg);
       this.sel = null;
       this.select(pkg);

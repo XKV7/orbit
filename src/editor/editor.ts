@@ -29,7 +29,7 @@ import { ACTION_TYPES, cloneLevel, emptyLevel, serializeLevel, validateLevel } f
 import { normDeg, TILE_LEN } from '../core/math';
 import { VisualTimeline } from '../core/timeline';
 import { estimateTempo, tapTempo, type TempoEstimate } from '../core/tempo';
-import { ALL_RECORD_EVENTS, autoChart, decorateLevel, FX_TYPES, planRecording, quantizeRecord, type AutoDifficulty, type RecordAllow } from '../core/autochart';
+import { ALL_RECORD_EVENTS, autoChart, decorateLevel, FX_TYPES, planRecording, quantizeRecord, type RecordAllow } from '../core/autochart';
 import { toMono } from '../audio/mono';
 import type { Action, ActionType, LevelData } from '../core/types';
 import { settings } from '../game/settings';
@@ -60,7 +60,7 @@ import {
 import { loadEditorFiles, loadEditorLevel, saveEditorFiles, saveEditorLevel } from '../levels/store';
 import { stage } from '../render/stage';
 import { fmtBeats, TrackView } from '../render/track';
-import { alertBox, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, promptBox, show, statusToast, toast, warnIfHuge, type Screen } from '../ui/dom';
+import { alertBox, AUTO_PGU_STEPS, choiceBox, confirmBox, fileButton, fileReadError, h, isTyping, promptBox, show, statusToast, toast, warnIfHuge, type Screen } from '../ui/dom';
 import { DeltaStack } from '../core/undo';
 import { CLIP_FILE_EXT, clipsFromText, clipsToText, newClipId, validSaved, type SavedClip } from '../core/clips';
 import { deviceOffsetMs } from '../audio/device';
@@ -258,7 +258,15 @@ export class EditorScreen implements Screen {
   private tapBpm: number | null = null;
   private estimate: TempoEstimate | null = null;
   private estimateMsg = '';
-  private autoDiff: AutoDifficulty = 'normal';
+  /** 자동 생성 난이도 (PGU 1~60) */
+  private autoDiff = (() => {
+    try {
+      const v = Number(localStorage.getItem('orbit.editor.autoPgu'));
+      return AUTO_PGU_STEPS.includes(v) ? v : 15;
+    } catch {
+      return 15;
+    }
+  })();
   private autoUseCurrent = false;
   /** 자동 생성에 곡 구조 연출(카메라·번쩍임·트랙 색)도 넣기 */
   private autoFx = (() => {
@@ -268,7 +276,6 @@ export class EditorScreen implements Screen {
       return true;
     }
   })();
-  private autoSens = 0.55;
   private recMode: RecordMode = 'smart';
   /** 녹화 '정리' 모드에 넣을 이벤트 (localStorage에 기억) */
   private recAllow: RecordAllow = (() => {
@@ -1358,8 +1365,7 @@ export class EditorScreen implements Screen {
     const s = this.level.settings;
     const title = this.level.meta.title === '제목 없음' ? s.songFile.replace(/\.[^.]+$/, '') : this.level.meta.title;
     const r = autoChart(toMono(buf), buf.sampleRate, {
-      difficulty: this.autoDiff,
-      sensitivity: this.autoSens,
+      pgu: this.autoDiff,
       title,
       songFile: s.songFile,
       ...(this.autoUseCurrent ? { bpm: s.bpm, offset: s.offset } : {}),
@@ -1380,7 +1386,7 @@ export class EditorScreen implements Screen {
       lv.settings.trackColor = r.level.settings.trackColor;
       lv.settings.bgColor = r.level.settings.bgColor;
     }
-    lv.meta = { ...lv.meta, title, difficulty: r.level.meta.difficulty, previewStart: lv.meta.previewStart || r.level.meta.previewStart };
+    lv.meta = { ...lv.meta, title, difficulty: r.level.meta.difficulty, pgu: r.level.meta.pgu ?? lv.meta.pgu, previewStart: lv.meta.previewStart || r.level.meta.previewStart };
     this.estimate = { bpm: r.bpm, offset: r.offset, confidence: 1 };
     this.estimateMsg = `자동 생성: ${r.bpm} BPM · 타일 ${r.tiles}개`;
     this.commit(lv, 0);
@@ -1414,33 +1420,19 @@ export class EditorScreen implements Screen {
                 {
                   id: 'auto-diff',
                   onchange: () => {
-                    this.autoDiff = sel.value as AutoDifficulty;
-                    this.renderSide();
+                    this.autoDiff = Number(sel.value);
+                    try {
+                      localStorage.setItem('orbit.editor.autoPgu', String(this.autoDiff));
+                    } catch {
+                      /* 저장 못 해도 괜찮음 */
+                    }
                   },
+                  title: '자동 생성 난이도 (PGU)',
                 },
-                h('option', { value: 'easy' }, '쉬움'),
-                h('option', { value: 'normal' }, '보통'),
-                h('option', { value: 'hard' }, '어려움'),
-                h('option', { value: 'expert' }, '매우 어려움 (16분)'),
-                h('option', { value: 'master' }, '극한 (16분+셋잇단)'),
-                h('option', { value: 'full' }, '원곡 그대로 (모든 소리)'),
+                ...AUTO_PGU_STEPS.map((n) => h('option', { value: String(n) }, pguLabel(n) ?? String(n))),
               );
-              sel.value = this.autoDiff;
+              sel.value = String(this.autoDiff);
               return sel;
-            })(),
-            (() => {
-              const ss = h(
-                'select',
-                { id: 'auto-sens', onchange: () => (this.autoSens = Number(ss.value)) },
-                h('option', { value: '0.3' }, '민감도 낮음'),
-                h('option', { value: '0.55' }, '민감도 보통'),
-                h('option', { value: '0.85' }, '민감도 높음'),
-              );
-              ss.value = String(this.autoSens);
-              // 항상 보이게 (원곡 그대로일 때만 사용)
-              ss.disabled = this.autoDiff !== 'full';
-              ss.title = ss.disabled ? '민감도는 "원곡 그대로"에서만 씁니다' : '원곡 그대로 민감도';
-              return ss;
             })(),
             h('button', { class: 'btn small cool', disabled: !hasSong, onclick: () => void this.generate() }, '생성'),
           ),
