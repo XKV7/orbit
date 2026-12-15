@@ -19,11 +19,11 @@ export interface PickOnset {
 export interface PickConfig {
   /** 한 박에 칠 개수 목표 (구간 세기에 따라 늘고 준다) */
   npb: number;
-  /** 쓸 박 분할: 2 = 8분까지, 4 = 16분까지, 8 = 32분(+셋잇단이면 6연음)까지 */
-  div: 2 | 4 | 8;
+  /** 쓸 박 분할: 2 = 8분까지, 4 = 16분까지, 8 = 32분(+셋잇단이면 6연음)까지, 12 = 12연음까지 */
+  div: 2 | 4 | 8 | 12;
   /**
    * 초당 타일 목표(곡 전체 평균). 있으면 npb 대신 이것에 맞춰 한 박 개수를 정하고, 실제로 고른 수가 모자라면 목표·채우기
-   * 문턱을 바꿔 몇 번 다시 고른다. PGU 단계별 값은 TUF 레벨 약 1000개의 중앙값 (P10 5.3·P15 8.2·G10 14.8·U15 31/초).
+   * 문턱을 바꿔 몇 번(최대 7번) 다시 고른다. PGU 단계별 값은 TUF 레벨 약 1000개의 중앙값 (P10 5.3·P15 8.2·G10 14.8·U15 31/초).
    */
   tps?: number;
   /** 셋잇단(1/3박)도 */
@@ -63,8 +63,8 @@ interface Slot {
 function gridKind(rel: number): 'T' | 'S' | null {
   const f = rel - Math.floor(rel + 1e-6);
   if (f < 1e-6) return null;
-  // 셋잇단·6연음 자리(1/6 단위인데 1/8 단위가 아닌 곳) = T
-  return Math.abs(f * 6 - Math.round(f * 6)) < 1e-6 && Math.abs(f * 8 - Math.round(f * 8)) > 1e-6 ? 'T' : 'S';
+  // 셋잇단·6연음·12연음 자리(1/12 단위인데 1/8 단위가 아닌 곳) = T
+  return Math.abs(f * 12 - Math.round(f * 12)) < 1e-6 && Math.abs(f * 8 - Math.round(f * 8)) > 1e-6 ? 'T' : 'S';
 }
 
 function median(xs: number[]): number {
@@ -77,12 +77,13 @@ function median(xs: number[]): number {
 function snap(x: number, beatSec: number, cfg: PickConfig): { b: number; metric: number } | null {
   const tol = Math.min(0.035 / beatSec, 0.09);
   const cands: { b: number; metric: number }[] = [];
-  const q4 = Math.round(x * cfg.div) / cfg.div;
+  const sd = cfg.div === 12 ? 8 : cfg.div;
+  const q4 = Math.round(x * sd) / sd;
   const frac4 = ((q4 % 1) + 1) % 1;
   const m4 = frac4 < 1e-6 ? 1 : Math.abs(frac4 - 0.5) < 1e-6 ? 0.7 : 0.5;
   cands.push({ b: q4, metric: m4 });
   if (cfg.triplets) {
-    const tdiv = cfg.div === 8 ? 6 : 3;
+    const tdiv = cfg.div === 12 ? 12 : cfg.div === 8 ? 6 : 3;
     const q3 = Math.round(x * tdiv) / tdiv;
     const frac3 = ((q3 % 1) + 1) % 1;
     // 조금만 모드: 16분 자리에 더 가까운 소리는 셋잇단으로 잡지 않는다 (16분을 안 쓰는 격자라 1/4박 소리가 1/3로 끌려갔다)
@@ -106,7 +107,7 @@ function snap(x: number, beatSec: number, cfg: PickConfig): { b: number; metric:
  */
 export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form: SongForm, songEnd: number, cfg: PickConfig): number[] {
   if (!cfg.tps) return pickOnce(onsets, bpm, first, form, songEnd, cfg, 1);
-  // 초당 목표: 곡마다 잡히는 소리 수가 달라 한 박 목표만으로는 모자라거나 넘친다 → 고른 수를 보고 다시 (최대 5번)
+  // 초당 목표: 곡마다 잡히는 소리 수가 달라 한 박 목표만으로는 모자라거나 넘친다 → 고른 수를 보고 다시 (최대 7번)
   const beat = 60 / bpm;
   const dur = Math.max(1, songEnd - first);
   const want = cfg.tps;
@@ -114,7 +115,7 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
   let fill = 1;
   let best: number[] = [];
   let bestErr = Infinity;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 7; i++) {
     const res = pickOnce(onsets, bpm, first, form, songEnd, { ...cfg, npb }, fill);
     const rate = res.length / dur;
     const err = Math.abs(Math.log(Math.max(rate, 0.05) / want));
@@ -126,7 +127,7 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
     const k = want / Math.max(rate, 0.05);
     npb *= Math.max(0.6, Math.min(2.2, k));
     // 모자라면 빈 자리도 더 채운다 (연타)
-    if (k > 1) fill = Math.max(0.3, fill / Math.min(1.8, k));
+    if (k > 1) fill = Math.max(0.12, fill / Math.min(1.8, k));
   }
   return best;
 }
@@ -306,10 +307,12 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
       // 자리를 친다. 16분이 대부분 차 있으면 빈 자리도 채워 연타(스트림)로 — 예전엔 소리마다 따로 골라 반박·16분·셋잇단이
       // 마구 섞였고(사람 맵 'R'과 같은 곡: 사람 16분 41%·반박 26%·1박 24%, 자동은 반박 40%·1박 5%·5/12박 같은 간격),
       // 16분 연타가 끊겨 곧은 줄 대신 계단 모양이 됐다.
-      const LEVELS = (cfg.div === 8 ? (cfg.triplets ? [8, 6, 4, 3, 2, 1, 0.5] : [8, 4, 2, 1, 0.5]) : cfg.triplets && !light ? [4, 3, 2, 1, 0.5] : light ? [...(cfg.div === 4 ? [4] : []), 3, 2, 1, 0.5] : cfg.div === 4 ? [4, 2, 1, 0.5] : [2, 1, 0.5]).filter((L) => 1 / L >= minGapBeats - 1e-6);
+      const LEVELS = (cfg.div === 12 ? [12, 8, 6, 4, 3, 2, 1, 0.5] : cfg.div === 8 ? (cfg.triplets ? [8, 6, 4, 3, 2, 1, 0.5] : [8, 4, 2, 1, 0.5]) : cfg.triplets && !light ? [4, 3, 2, 1, 0.5] : light ? [...(cfg.div === 4 ? [4] : []), 3, 2, 1, 0.5] : cfg.div === 4 ? [4, 2, 1, 0.5] : [2, 1, 0.5]).filter((L) => 1 / L >= minGapBeats - 1e-6);
       const chosen: number[] = [];
-      const canAdd = (rel: number) => {
+      const canAdd = (rel: number, free = false) => {
         if (chosen.some((c) => Math.abs(c - rel) < minGapBeats - 1e-6)) return false;
+        // 6·12연음 결은 원래 셋잇단·16분 자리가 섞여 있다
+        if (free) return true;
         // 한 박 안에서 셋잇단과 16분·반박을 섞지 않는다 (5/12·1/6박 같은 어색한 간격)
         const kind = gridKind(rel);
         return !(kind && chosen.some((c) => Math.floor(c + 1e-6) === Math.floor(rel + 1e-6) && gridKind(c) && gridKind(c) !== kind));
@@ -360,7 +363,7 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
           const fillOk = pos.length <= wantB * 1.3 + 1e-6;
           for (const r of pos) {
             // 연타·일정한 박은 빈 자리도 채운다 (사람 맵은 스트림을 끊지 않는다)
-            if ((at(r) || (fillOk && L >= 1 && cov >= (L >= 3 ? 0.6 : 0.7) * fill)) && canAdd(r)) chosen.push(r);
+            if ((at(r) || (fillOk && L >= 1 && cov >= (L >= 3 ? 0.6 : 0.7) * fill)) && canAdd(r, L >= 6)) chosen.push(r);
           }
         }
         const n = nAll;

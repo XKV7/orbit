@@ -119,9 +119,9 @@ const PGU_ANCHORS: [number, number, number, number][] = [
   [40, 16.5, 0.037, 1100],
   [41, 18.0, 0.034, 1140],
   [45, 20.0, 0.031, 1160],
-  [50, 22.5, 0.028, 1200],
-  [55, 27.0, 0.024, 1220],
-  [60, 33.0, 0.02, 1240],
+  [50, 22.5, 0.028, 1400],
+  [55, 27.0, 0.024, 1700],
+  [60, 33.0, 0.02, 1800],
 ];
 
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
@@ -136,7 +136,7 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 30 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1) },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1) },
     maxSpin: Math.round(lerp(s0, s1)),
   };
 }
@@ -913,7 +913,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       // 길 모양은 타일 각도(반박 90°·1박 180°·1.5박 270°)와 마법진으로 낸다.
       maxBpm,
       // PGU는 박 단위 최소 간격 대신 초 단위 최소 간격으로만 거른다 (바탕 난이도의 반박·16분 하한이 고른 소리를 버려 U20이 초당 10타일에 머물렀다)
-      minBeats: pg ? 1 / 9 : cfg.minBeats,
+      minBeats: pg ? 1 / 13 : cfg.minBeats,
       minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
       maxGapBeats: pg && opts.pgu! <= 5 ? 2 : 1.5,
       style: STYLE_LEVEL[diff],
@@ -1248,7 +1248,7 @@ export function restsToPauses(hits: number[]): { turn: number; pause: number }[]
   return out;
 }
 
-const SPEED_MULTS = [1, 2, 3, 4, 6, 8];
+const SPEED_MULTS = [1, 2, 3, 4, 6, 8, 12];
 
 /**
  * 구간(프레이즈) 단위 속도 배율: 타일마다 배율을 바꾸면 읽기 어렵다 (원작 맵은 구간 경계에서만 속도를 바꾼다).
