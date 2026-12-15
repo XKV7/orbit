@@ -124,6 +124,19 @@ const PGU_ANCHORS: [number, number, number, number][] = [
   [60, 33.0, 0.02, 1800],
 ];
 
+/**
+ * 빈 자리 채우기(연타) 문턱 하한: P10까지 0.85(거의 안 채움)·P20 0.75, G 0.72→0.62, U 0.62→0.58.
+ * 0.5 아래로 낮추면 U15·U20이 다시 곧은 줄 84%·연속 290타일이 됐다.
+ * 초당 타일만 맞추려고 문턱을 0.12까지 낮췄더니 같은 연타만 곡 내내 이어졌다(사용자: '초기처럼 같은 패턴만 쭉, 일직선').
+ * 사람 맵 26개: 가장 흔한 간격 비율 중앙값 43%(26~76%), 같은 간격 연타 최장 중앙값 약 45타일.
+ */
+function fillMinOf(g: number): number {
+  if (g <= 10) return 1;
+  if (g <= 20) return 1 - ((g - 10) / 10) * 0.1;
+  if (g <= 40) return 0.85 - ((g - 21) / 19) * 0.15;
+  return 0.7 - ((g - 41) / 19) * 0.1;
+}
+
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
 export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>; pick: PickConfig; maxSpin: number } {
   const g = Math.max(1, Math.min(60, Math.round(pgu)));
@@ -136,7 +149,7 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1) },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
     maxSpin: Math.round(lerp(s0, s1)),
   };
 }
@@ -569,7 +582,7 @@ function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] 
       return 1;
     };
     // 구간 배율 (secMult): 촘촘하지 않은 곡에서 박 = 180°(곧은 길)만 이어지지 않게 — 드랍·벌스는 1.5배(1박 270°·반박 135°)
-    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), level >= 5 ? 12 : SPEED_CHANGE_COST, ms, level >= 5 ? 8 : 200, level >= 5 ? 0 : STAIR_COST, level >= 5 ? 5 : HAIRPIN_COST) : gaps.map((g, k) => {
+    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), level >= 5 ? 12 : SPEED_CHANGE_COST, ms, level >= 5 ? 8 : 200, level >= 5 ? 0 : STAIR_COST, level >= 5 ? 5 : HAIRPIN_COST, level < 5) : gaps.map((g, k) => {
           // 구간 배율로 2바퀴(360°)를 넘으면 일시 공전(Pause)이 생긴다 — 사람 맵엔 거의 없어 그 타일만 1배로
           const sm = secMult?.(hb[k]) ?? 1;
           return g * sm > 2 + 1e-9 && g <= 2 + 1e-9 ? 1 : sm;
@@ -1256,14 +1269,24 @@ export function restsToPauses(hits: number[]): { turn: number; pause: number }[]
   return out;
 }
 
-const SPEED_MULTS = [1, 2, 3, 4, 6, 8, 12];
+const SPEED_MULTS = [1, 2, 3, 4, 6, 8];
 
 /**
  * 구간(프레이즈) 단위 속도 배율: 타일마다 배율을 바꾸면 읽기 어렵다 (원작 맵은 구간 경계에서만 속도를 바꾼다).
  * 비터비로 '보이는 박이 보기 좋은 범위(½~2박, 곧은길=1박)' 비용 + 변경 비용의 합이 가장 작은 배율 열을 고른다.
  * 2박을 넘는 간격은 일시 공전(Pause)으로 버틸 수 있어 4박까지 허용 (비용 있음).
  */
-export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SPEED_MULTS, pauseCost = 0, stairCost = 0, hairpin = 5): number[] {
+/**
+ * 속도 변경은 두 배·절반(토끼·달팽이 하나), 넷째는 네 배·4분의 1(두 개)만 — ADOFAI 에디터 가이드 'BPM Speeds'의
+ * '불문율'(그 밖의 배율은 글자로 미리 알려 주지 않으면 읽을 수 없다). 예전 U20은 ×6·×12·×1/12 변경이 수십 개였다.
+ */
+function oddSpeedCost(r: number): number {
+  const l = Math.log2(r);
+  const pow2 = Math.abs(l - Math.round(l)) < 1e-6;
+  return pow2 ? (Math.abs(l) <= 2 + 1e-9 ? 0 : 20) : 40;
+}
+
+export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SPEED_MULTS, pauseCost = 0, stairCost = 0, hairpin = 5, speedRule = false): number[] {
   const n = gaps.length;
   if (!n) return [];
   const M = mults;
@@ -1290,7 +1313,7 @@ export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SP
       let best = Infinity;
       let arg = j;
       for (let i = 0; i < M.length; i++) {
-        const c = prev[i] + (i === j ? 0 : changeCost);
+        const c = prev[i] + (i === j ? 0 : changeCost + (speedRule ? oddSpeedCost(M[j] / M[i]) : 0));
         if (c < best) {
           best = c;
           arg = i;
