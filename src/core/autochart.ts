@@ -118,7 +118,7 @@ export function onsetStrength(o: Float32Array, t: number): number {
 }
 
 /** 박 간격 목록 → 겹치지 않는 경로 (+ Twirl 위치). 꺾일 때마다 두 방향을 앞으로 몇 칸 시뮬레이션해 더 오래 비어 있는 쪽을 고른다. */
-export function layoutBeats(intervals: number[], startDir: Dir = 'CW', lookahead = 12): { path: number[]; twirls: number[] } {
+export function layoutBeats(intervals: number[], startDir: Dir = 'CW', lookahead = 12, goal?: (k: number) => number): { path: number[]; twirls: number[] } {
   const path: number[] = [];
   const twirls: number[] = [];
   const xs: number[] = [0];
@@ -188,10 +188,18 @@ export function layoutBeats(intervals: number[], startDir: Dir = 'CW', lookahead
     let angle = keep;
     if (Math.abs(b - 1) > 1e-9) {
       const runKeep = freeRun(k, keep, dir);
+      const altDir = flipDir(dir);
+      const alt = step(heading, k === 0, b, altDir);
       if (runKeep <= lookahead) {
-        const altDir = flipDir(dir);
-        const alt = step(heading, k === 0, b, altDir);
         if (freeRun(k, alt, altDir) > runKeep) {
+          twirls.push(k);
+          dir = altDir;
+          angle = alt;
+        }
+      } else if (goal && k > 0) {
+        // 둘 다 비어 있으면 큰 방향 쪽으로 (planPath goal과 같은 규칙)
+        const dv = (a: number) => GOAL_W * (1 - Math.cos(degToRad(a - goal(k))));
+        if (dv(keep) - dv(alt) > TWIRL_C && freeRun(k, alt, altDir) > lookahead) {
           twirls.push(k);
           dir = altDir;
           angle = alt;
@@ -366,9 +374,10 @@ export function planStyled(gapsIn: number[], hitBeats: number[], accents: number
   const main = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, realFine);
   // 그래도 많이 겹치면 다른 방식(구간별 배율 고르기 켬/끔)도 짜 보고 덜 겹치는 쪽
   const ovMain = main.overlaps ?? countOverlaps(main.path);
-  if (ovMain > 10) {
+  if (ovMain > Math.max(10, gapsIn.length * 0.02)) {
     const alt = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, !realFine);
-    if ((alt.overlaps ?? countOverlaps(alt.path)) < ovMain * 0.7) return alt;
+    // (트윌이 훨씬 많아지면 쓰지 않는다 — 135°·270°로 매 타일 트윌하는 길이 나왔다)
+    if ((alt.overlaps ?? countOverlaps(alt.path)) < ovMain * 0.7 && alt.twirls.length <= main.twirls.length * 1.5) return alt;
   }
   return main;
 }
@@ -451,11 +460,17 @@ function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] 
       return 1;
     };
     // 구간 배율 (secMult): 촘촘하지 않은 곡에서 박 = 180°(곧은 길)만 이어지지 않게 — 드랍·벌스는 1.5배(1박 270°·반박 135°)
-    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 12, ms, 8) : gaps.map((_, k) => secMult?.(hb[k]) ?? 1);
+    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 12, ms, 8) : gaps.map((g, k) => {
+          // 구간 배율로 2바퀴(360°)를 넘으면 일시 공전(Pause)이 생긴다 — 사람 맵엔 거의 없어 그 타일만 1배로
+          const sm = secMult?.(hb[k]) ?? 1;
+          return g * sm > 2 + 1e-9 && g <= 2 + 1e-9 ? 1 : sm;
+        });
     const coarseMs = [...new Set(fixed)];
     const same = (i: number, j: number) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b);
     const spikes = spikeSet(zero);
-    const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))), spike: spikeTurn(bpm), spikes };
+    // 큰 방향: 오른쪽(0°)으로 흘러가되 8마디마다 조금씩 비스듬히 (사람 맵처럼 강줄기 모양)
+    const goal = (k: number) => STYLE_SWAY[Math.floor(Math.max(0, hb[Math.min(k, hb.length - 1)] ?? 0) / 32) % STYLE_SWAY.length];
+    const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))), spike: spikeTurn(bpm), spikes, goal, goalWeight: GOAL_W };
     // 앞보기 길이 × 시작 방향 여러 가지 중 가장 덜 겹치는 것
     // 겹침이 가장 적고, 같으면 속도 변경이 적은 것 (속도 아이콘이 많으면 읽기 어렵다)
     let best: { p: PathPlan; path: number[]; score: number } | null = null;
@@ -480,7 +495,7 @@ function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] 
   if (!fine) {
     const hl = holdsIn ?? gapsIn.map(() => false);
     const turnsF = gapsIn.map((g, k) => (hl[k] && g > 1.5 + 1e-9 && g <= 3 + 1e-9 ? g - 1 : g));
-    const lay = layoutBest(turnsF);
+    const lay = layoutBest(turnsF, (k) => STYLE_SWAY[Math.floor(Math.max(0, hitBeats[Math.min(k, hitBeats.length - 1)] ?? 0) / 32) % STYLE_SWAY.length]);
     const b = countOverlaps(lay.path);
     if (b < base) {
       base = b;
@@ -496,8 +511,11 @@ function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] 
     if (level === 0 && m) continue;
     const st = build(m, t);
     // 겹침이 늘거나 속도 변경이 크게 늘면(아이콘이 많아 읽기 어렵다) 쓰지 않는다
-    if ((st.overlaps ?? countOverlaps(st.path)) <= base && changes(st) <= plainCh + Math.max(2, Math.ceil(plainCh * 0.1))) return st;
+    // (꾸민 길은 큰 방향을 따라 흐르므로 겹침이 아주 조금 늘어도 그쪽 — 예전 배치기는 제멋대로 돌아다니며 뭉쳤다)
+    if ((st.overlaps ?? countOverlaps(st.path)) <= base + Math.max(2, Math.ceil(gapsIn.length * 0.003)) && changes(st) <= plainCh + Math.max(2, Math.ceil(plainCh * 0.1))) return st;
   }
+  // 속도 변경 조건 때문에 못 쓴 경우에도, 꾸미지 않은 길(큰 방향 포함)이 예전 배치기만큼 덜 겹치면 그쪽
+  if (fallback !== plain && (plain.overlaps ?? countOverlaps(plain.path)) <= base + Math.max(2, Math.ceil(gapsIn.length * 0.003))) return plain;
   return fallback;
 }
 
@@ -517,12 +535,12 @@ export function styledActions(st: StyledPlan, bpm: number): Action[] {
 }
 
 /** 여러 방식(앞보기 길이 × 시작 회전 방향)으로 배치해 가장 덜 겹치는 것을 고른다. */
-export function layoutBest(intervals: number[]): { path: number[]; twirls: number[]; dir: Dir } {
+export function layoutBest(intervals: number[], goal?: (k: number) => number): { path: number[]; twirls: number[]; dir: Dir } {
   let best: { path: number[]; twirls: number[]; dir: Dir } | null = null;
   let bestBad = Infinity;
   for (const dir of ['CW', 'CCW'] as Dir[])
     for (const la of [12, 24, 40]) {
-      const lay = layoutBeats(intervals, dir, la);
+      const lay = layoutBeats(intervals, dir, la, goal);
       const bad = countOverlaps(lay.path);
       // 겹침이 같으면 Twirl이 적은 쪽
       if (bad < bestBad || (bad === bestBad && best && lay.twirls.length < best.twirls.length)) {
@@ -1068,7 +1086,7 @@ export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SP
   // 보이는 회전 x박: ½~1½박(90°~270°)이 보기 좋고, 2박 가까이면 길이 되돌아와 겹친다 (360° 머리핀)
   // ¼~½박(45°~90°)은 날카로워 비용이 크지만, 속도 상한 때문에 필요할 때는 허용
   const turnCost = (t: number) =>
-    (t < 0.25 - 1e-9 ? Infinity : t < 0.5 - 1e-9 ? 3 + (0.5 - t) * 8 : t <= 1.5 + 1e-9 ? Math.abs(Math.log2(t)) * (t < 1 ? 1.4 : 1) : 5) + oddAngleCost(t);
+    (t < 0.25 - 1e-9 ? Infinity : t < 0.5 - 1e-9 ? 3 + (0.5 - t) * 8 : t <= 1.5 + 1e-9 ? (Math.abs(t - 0.5) < 1e-9 ? HALF_TURN_COST : Math.abs(Math.log2(t)) * (t < 1 ? 1.4 : 1.2)) : 5) + oddAngleCost(t);
   const tileCost = (g: number, m: number) => {
     const x = g * m;
     if (x <= 2 + 1e-9) return turnCost(x);
@@ -1129,6 +1147,28 @@ export interface PathPlan {
  * 각 간격 g(원래 박)마다 배율 m 후보로 보이는 박 x = g·m을 만들고, 방향(Twirl)까지 조합해
  * 앞으로 lookahead칸을 시뮬레이션해 가장 오래 겹치지 않는 선택을 한다. 배율 변경·Twirl·날카로운 꺾임에는 비용.
  */
+/** 자동 채보 길의 큰 방향: 오른쪽(0°)으로 흘러가되 8마디(32박)마다 조금씩 비스듬히 — 사람 맵처럼 강줄기 모양 */
+const STYLE_SWAY = [0, 30, -25, 45, 10, -40, 20, -15];
+
+/** 큰 방향에서 벗어나는 비용 (planPath goalWeight) */
+export let GOAL_W = 3;
+/** 반 바퀴(90°) 타일 비용 — 사람 맵은 반박을 90°로 많이 둔다 (예전 1.4는 거의 모든 반박을 속도를 올려 곧게 폈다) */
+export let HALF_TURN_COST = 0.6;
+export function setHalfTurnCost(v: number): void {
+  HALF_TURN_COST = v;
+}
+export let GOAL_SPAN = 1;
+export let TWIRL_C = 4;
+export function setTwirlC(n: number): void {
+  TWIRL_C = n;
+}
+export function setGoalSpan(n: number): void {
+  GOAL_SPAN = n;
+}
+export function setGoalW(w: number): void {
+  GOAL_W = w;
+}
+
 export function planPath(
   gaps: number[],
   startDir: Dir = 'CW',
@@ -1147,12 +1187,19 @@ export function planPath(
     /** 이 동타 타일(zero 중)은 미드스핀 대신 spike(m)박의 짧은 가시 타일로 — 원작 맵처럼 */
     spikes?: Set<number>;
     spike?: (mult: number) => number;
+    /**
+     * k번 타일에서 길이 향하고 싶은 큰 방향(도). 사람 맵은 길 전체가 한 방향(오른쪽·오른쪽 아래 등)으로 흘러가며 그 위에서
+     * 작은 모양을 만들고 다시 그 방향으로 돌아온다 — 이게 없으면 길이 제멋대로 돌아다니며 뭉치고(겹침 피하느라 더 꼬임)
+     * 화면 밖으로 크게 휘었다. 방향에서 벗어날수록(1 − cos) goalWeight만큼 비용.
+     */
+    goal?: (k: number) => number;
+    goalWeight?: number;
   } = {},
 ): PathPlan {
   const split0 = (x: number) => (x <= 2 + 1e-9 ? { turn: x, pause: 0 } : { turn: x - 2 * Math.ceil((x - 2) / 2 - 1e-9), pause: 2 * Math.ceil((x - 2) / 2 - 1e-9) });
   // 홀드(길게 누르기)가 1.5박을 넘으면 한 박은 제자리 공전으로 — 2박이면 U턴(360°)으로 지나온 길에 겹쳤다
   const split = (x: number, k = -1) => (extra.holds?.has(k) && x > 1.5 + 1e-9 && x <= 3 + 1e-9 ? { turn: x - 1, pause: 1 } : split0(x));
-  const pen = (x: number) => (x > 2 ? 0.8 : x < 0.5 - 1e-9 ? 3 + (0.5 - x) * 8 : Math.abs(Math.log2(x)) * (x < 1 ? 1.4 : 1)) + oddAngleCost(x);
+  const pen = (x: number) => (x > 2 ? 0.8 : x < 0.5 - 1e-9 ? 3 + (0.5 - x) * 8 : Math.abs(x - 0.5) < 1e-9 && extra.goal ? HALF_TURN_COST : Math.abs(Math.log2(x)) * (x < 1 ? 1.4 : 1)) + oddAngleCost(x);
   const opts = (g: number, k: number) => {
     const base = optsFree(g);
     return fixedMults && !base.includes(fixedMults[k]) ? [fixedMults[k], ...base] : base;
@@ -1297,7 +1344,27 @@ export function planPath(
         const free = run(k, angle, m, d);
         // 구간 배율이 정해져 있으면 거기서 벗어나는 데 큰 비용 (겹침을 피할 때만)
         const mc = fixedMults ? (m !== fixedMults[k] ? 125 : 0) : m !== curM ? 2.5 : 0;
-        const c = -Math.min(free, lookahead + 1) * 10 + mc + (d !== dir ? (extra.twirlBias?.has(k) ? -2 : 1.2) : 0) + pen(g * m) * 1.5;
+        // 큰 방향은 몇 칸 앞 타일에서 새 타일까지의 방향으로 본다 (한 칸씩이면 방향을 맞추려 트윌이 너무 잦았다)
+        let drift = 0;
+        if (extra.goal && k > 0) {
+          const i0 = Math.max(0, xs.length - 1 - GOAL_SPAN);
+          const nx = xs[xs.length - 1] + TILE_LEN * Math.cos(degToRad(angle)) - xs[i0];
+          const ny = ys[ys.length - 1] + TILE_LEN * Math.sin(degToRad(angle)) - ys[i0];
+          const len = Math.hypot(nx, ny);
+          const c = len > 1e-6 ? (nx * Math.cos(degToRad(extra.goal(k))) + ny * Math.sin(degToRad(extra.goal(k)))) / len : -1;
+          drift = (extra.goalWeight ?? 3) * (1 - c);
+          // 뒤로 곧은 줄(연타)이 이어지면 그 방향으로 계속 가므로 그만큼 무겁게 (긴 연타가 엉뚱한 쪽으로 뻗어 나가
+          // 큰 방향에서 멀어졌다가 되돌아오며 길을 가로질렀다)
+          let straightRun = 0;
+          for (let j = k + 1; j < gaps.length && straightRun < 8; j++) {
+            const mj = fixedMults ? fixedMults[j] : m;
+            const t = gaps[j] * mj;
+            if (Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9) straightRun++;
+            else break;
+          }
+          drift *= 1 + straightRun;
+        }
+        const c = -Math.min(free, lookahead + 1) * 10 + mc + (d !== dir ? (extra.twirlBias?.has(k) ? -2 : extra.goal ? TWIRL_C : 1.2) : 0) + pen(g * m) * 1.5 + drift;
         if (!best || c < best.c - 1e-9) best = { c, m, d, angle, turn, pause };
       }
     }
