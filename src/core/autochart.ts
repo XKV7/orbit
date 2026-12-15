@@ -130,7 +130,7 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: lerp(n0, n1), div: g >= 18 ? 4 : 2, triplets: g >= 28, minGapSec: lerp(m0, m1) },
+    pick: { npb: lerp(n0, n1), div: g >= 18 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1) },
     maxSpin: Math.round(lerp(s0, s1)),
   };
 }

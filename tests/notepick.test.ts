@@ -49,4 +49,37 @@ describe('pickNotes (칠 소리 고르기)', () => {
     // (앞 몇 마디는 곡 첫머리라 덜 잡을 수 있고, 더 잘 잡은 마디가 나오면 그 뒤로는 그것을 따른다)
     for (let m = 5; m < 14; m++) expect(bar(m)).toEqual(bar(4));
   });
+
+  it('P10~G7(셋잇단 조금만): 셋잇단 소리가 분명한 곳에만 조금', () => {
+    // 120BPM: 8분 리듬 마디 사이사이에 2/3박 간격 셋잇단(정박·2/3·4/3박) 마디, 마디마다 조금씩 세기가 달라 반복 마디가 아님
+    const bpm = 120;
+    const beat = 60 / bpm;
+    const first = 0.5;
+    const bars = 64;
+    const onsets: { t: number; s: number; band: number }[] = [];
+    for (let m = 0; m < bars; m++) {
+      const trip = m % 8 === 5;
+      const pos = trip ? [0, 2 / 3, 4 / 3, 2, 8 / 3, 10 / 3] : [0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5];
+      for (const p of pos) onsets.push({ t: first + (m * 4 + p) * beat, s: 40 + ((m * 7 + p * 13) % 9), band: 1 });
+      for (let i = 0; i < 4; i++) onsets.push({ t: first + (m * 4 + i) * beat + 0.001, s: 50, band: 0 });
+    }
+    const nBeats = bars * 4;
+    const form: SongForm = { barPhase: 0, bars: new Array(bars).fill(0.5), sections: [{ start: 0, end: nBeats, kind: 'verse', energy: 0.5 }], kick: [] };
+    const end = first + nBeats * beat + 1;
+    const isTrip = (b: number) => Math.abs(b * 3 - Math.round(b * 3)) < 1e-6 && Math.abs(b * 2 - Math.round(b * 2)) > 1e-6;
+    const light: PickConfig = { npb: 1.5, div: 2, triplets: true, tripletRate: 0.02, minGapSec: 0.15 };
+    const none: PickConfig = { npb: 1.5, div: 2, triplets: false, minGapSec: 0.15 };
+    const a = pickNotes(onsets, bpm, first, form, end, light);
+    const b = pickNotes(onsets, bpm, first, form, end, none);
+    const ta = a.filter(isTrip).length;
+    expect(b.filter(isTrip).length).toBe(0);
+    expect(ta).toBeGreaterThan(0);
+    // 조금만: 친 타일의 약 2% (첫 셋잇단 허용 몫 포함 넉넉히 4%)
+    expect(ta / a.length).toBeLessThan(0.04);
+    // 셋잇단 자리는 모두 2/3박 간격 묶음(정박·2/3·4/3)
+    for (const x of a.filter(isTrip)) {
+      const h = Math.floor(x / 2) * 2;
+      expect(a.some((y) => Math.abs(y - h) < 1e-6)).toBe(true);
+    }
+  });
 });
