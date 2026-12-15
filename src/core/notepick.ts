@@ -288,10 +288,10 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
         // 박마다 결을 고른다 (반 마디 안에서도 1박은 4분, 다음 박은 셋잇단처럼 바뀔 수 있게)
         const wantB = wantH / 2;
         let nAll = 0;
-        // 조금만 모드: 2박에 걸친 2/3박 간격 셋잇단 (정박·2/3·4/3박에 소리, 반박·둘째 정박·1.5박엔 없음)
+        // 조금만 모드: 2박에 걸친 2/3박 간격 셋잇단 (정박·2/3·4/3박에 소리, 반박·1.5박엔 없음 — 둘째 정박의 킥은 그대로 둔다)
         if (light && 2 / 3 >= minGapBeats - 1e-6 && tripBudget()) {
           const tp = [h0, h0 + 2 / 3, h0 + 4 / 3];
-          const clear = ![0.5, 1, 1.5].some((d) => at(h0 + d));
+          const clear = ![0.5, 1.5].some((d) => at(h0 + d));
           if (clear && tp.every((r) => at(r)) && tp.every((r) => canAdd(r))) {
             for (const r of tp) chosen.push(r);
             prevL = 1.5;
@@ -339,6 +339,8 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
           if (room <= 0 || chosen.length - before >= wantH * 1.3) break;
           const rel = sl.b - b0;
           if (chosen.some((c) => Math.abs(c - rel) < 1e-6) || !canAdd(rel)) continue;
+          // 조금만 모드: 셋잇단 자리는 위의 셋잇단 묶음으로만 (따로 끼우면 셋잇단이 상한을 훌쩍 넘었다)
+          if (light && gridKind(rel) === 'T') continue;
           chosen.push(rel);
           room--;
         }
