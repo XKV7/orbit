@@ -29,6 +29,11 @@ export interface PickConfig {
 
 /** 구간 큰 소리 대비 이 비율 아래는 치지 않음 (매우 어려움·극한은 3/4) */
 export const RAW_FLOOR = 0.28;
+/** 따라가는 레이어가 아닌 대역의 소리도 그 대역 중앙값의 이 배 넘게 크면 자리로 친다 */
+export let AT_ANY = 0.75;
+export function setAtAny(v: number): void {
+  AT_ANY = v;
+}
 
 const KIND_FACTOR: Record<SectionKind, number> = { intro: 0.6, verse: 0.9, build: 1.0, drop: 1.3, break: 0.5, outro: 0.55 };
 
@@ -41,6 +46,13 @@ interface Slot {
   metric: number;
   /** 원래 세기 중 가장 큰 것 (너무 약한 소리 거르기) */
   raw: number;
+}
+
+/** 박 안 자리 종류: 정박 = null, 셋잇단 = 'T', 반박·16분 = 'S' */
+function gridKind(rel: number): 'T' | 'S' | null {
+  const f = rel - Math.floor(rel + 1e-6);
+  if (f < 1e-6) return null;
+  return Math.abs(f * 3 - Math.round(f * 3)) < 1e-6 ? 'T' : 'S';
 }
 
 function median(xs: number[]): number {
@@ -156,9 +168,42 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
   const p20 = bs[Math.floor(bs.length * 0.2)] ?? 0;
   const p80 = bs[Math.floor(bs.length * 0.8)] ?? 0;
   const contrast = p80 > 0 ? Math.max(0, Math.min(1, (1 - p20 / p80) / 0.5)) : 1;
+  // 반 마디(2박)마다 세기 순위 0~1 — 사람 맵은 조용한 곳은 1박, 센 곳은 16분 연타로 밀도 차이가 크다
+  // (사람 맵 'R': 10초당 타일 32~114, 예전 자동은 34~67로 거의 고르게)
+  const halfSum = new Map<number, number>();
+  for (const sl of all) {
+    const hIdx = Math.floor((sl.b - form.barPhase) / 2);
+    if (hIdx >= 0) halfSum.set(hIdx, (halfSum.get(hIdx) ?? 0) + Math.min(1.5, Math.max(...sl.sb)) + sl.raw / (loud || 1));
+  }
+  const nHalf = Math.ceil((nBeats - form.barPhase) / 2);
+  const hv0 = Array.from({ length: nHalf }, (_, i) => halfSum.get(i) ?? 0);
+  // 앞뒤 2마디를 섞어 부드럽게 (반 마디마다 들쭉날쭉하면 연타가 자꾸 끊겼다 — 사람은 구간 단위로 결을 정한다)
+  const hv = hv0.map((_, i) => {
+    let a = 0;
+    let w = 0;
+    for (let d = -2; d <= 2; d++) {
+      const v = hv0[i + d];
+      if (v === undefined) continue;
+      const k = d === 0 ? 2 : 1;
+      a += v * k;
+      w += k;
+    }
+    return a / w;
+  });
+  const hSorted = [...hv].sort((a, b) => a - b);
+  const halfRank = (i: number) => {
+    const v = hv[i] ?? 0;
+    let lo = 0;
+    while (lo < hSorted.length && hSorted[lo] < v) lo++;
+    let hi = lo;
+    while (hi < hSorted.length && hSorted[hi] <= v) hi++;
+    // 같은 값은 가운데 순위 (곡 내내 같은 세기면 0.5)
+    return hSorted.length > 1 ? (lo + Math.max(lo, hi - 1)) / 2 / (hSorted.length - 1) : 0.5;
+  };
   // 3) 마디마다 목표 개수만큼 — 반복되는 마디는 앞 채보를 그대로
   const barStart = form.barPhase;
   const barKeys: { vec: number[]; picks: number[]; kind: SectionKind }[] = [];
+  let prevL = 0;
   let last = -Infinity;
   for (let m = 0; barStart + m * 4 < nBeats; m++) {
     const b0 = barStart + m * 4;
@@ -178,6 +223,7 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
     }
     const norm = Math.hypot(...vec) || 1;
     let picks: number[] | null = null;
+    let same: (typeof barKeys)[number] | null = null;
     for (let j = barKeys.length - 1; j >= Math.max(0, barKeys.length - 32); j--) {
       const k = barKeys[j];
       if ((k.kind === 'drop') !== (sec.kind === 'drop')) continue;
@@ -185,15 +231,12 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
       let dot = 0;
       for (let i = 0; i < vec.length; i++) dot += vec[i] * k.vec[i];
       if (dot / (norm * n2) > 0.93) {
-        picks = k.picks;
+        same = k;
         break;
       }
     }
-    if (!picks) {
-      const energy = form.bars[m] ?? 0.5;
+    {
       const kf = 1 + (KIND_FACTOR[sec.kind] - 1) * contrast;
-      const ef = 1 + (Math.min(1.25, 0.6 + energy * 0.8) - 1) * contrast;
-      const quota = Math.max(1, Math.round(cfg.npb * 4 * kf * ef));
       const score = (s: Slot) => {
         const lay = s.sb[lead];
         const any = Math.max(...s.sb);
@@ -205,23 +248,87 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
       // 이 구간의 큰 소리(상위 10%) 대비 너무 약한 소리는 목표 개수를 못 채워도 치지 않는다
       // (조용한 부분은 사람 맵처럼 성기게 — 예전엔 목표를 채우려고 잔향·꼬리까지 쳤다)
       const secRaw = secLoud.get(Math.max(0, secIdx)) ?? 0;
-      const ranked = inBar.filter((s) => Math.max(...s.sb) > 0.35 && s.raw >= secRaw * (cfg.npb >= 2.5 ? RAW_FLOOR * 0.75 : RAW_FLOOR)).sort((a, b) => score(b) - score(a));
-      // 또렷한 소리(구간 큰 소리의 절반 넘게)는 레이어가 아니어도 먼저 — 목표 개수도 그만큼 늘림(상한 1.2배)
-      // (쉬움은 정박 위주가 먼저라 이 우선순위를 쓰지 않음)
-      const strong = (s: Slot) => !easy && s.raw >= secRaw * 0.5;
-      ranked.sort((a, b) => Number(strong(b)) - Number(strong(a)) || score(b) - score(a));
-      const want = Math.min(Math.round(quota * 1.2), Math.max(quota, ranked.filter(strong).length));
+      const floorR = secRaw * (cfg.npb >= 2.5 ? RAW_FLOOR * 0.75 : RAW_FLOOR);
+      const ok = (sl: Slot | undefined) => !!sl && Math.max(...sl.sb) > 0.35 && sl.raw >= floorR;
+      // 따라가는 레이어(lead)의 소리가 있는 자리 — 아무 소리나 세면 하이햇 때문에 거의 늘 반박이 차서
+      // 처음부터 끝까지 같은 반박 연타가 됐다 (사람 맵은 멜로디·킥 리듬을 따라 쉼표가 있다)
+      const at = (rel: number) => {
+        const sl = slots.get((b0 + rel).toFixed(4));
+        return ok(sl) && (sl!.sb[lead] >= 0.4 || Math.max(...sl!.sb) >= AT_ANY || sl!.raw >= secRaw * 0.6) ? sl! : null;
+      };
+      // 사람 맵처럼 '결'을 고른다: 반 마디(2박)마다 한 가지 박자 단위(2박·1박·반박·셋잇단·16분)를 정하고 그 단위의
+      // 자리를 친다. 16분이 대부분 차 있으면 빈 자리도 채워 연타(스트림)로 — 예전엔 소리마다 따로 골라 반박·16분·셋잇단이
+      // 마구 섞였고(사람 맵 'R'과 같은 곡: 사람 16분 41%·반박 26%·1박 24%, 자동은 반박 40%·1박 5%·5/12박 같은 간격),
+      // 16분 연타가 끊겨 곧은 줄 대신 계단 모양이 됐다.
+      const LEVELS = (cfg.triplets ? [4, 3, 2, 1, 0.5] : cfg.div === 4 ? [4, 2, 1, 0.5] : [2, 1, 0.5]).filter((L) => 1 / L >= minGapBeats - 1e-6);
       const chosen: number[] = [];
-      for (const s of ranked) {
-        if (chosen.length >= want) break;
-        const rel = s.b - b0;
-        if (chosen.some((c) => Math.abs(c - rel) < minGapBeats - 1e-6)) continue;
-        chosen.push(rel);
+      const canAdd = (rel: number) => {
+        if (chosen.some((c) => Math.abs(c - rel) < minGapBeats - 1e-6)) return false;
+        // 한 박 안에서 셋잇단과 16분·반박을 섞지 않는다 (5/12·1/6박 같은 어색한 간격)
+        const kind = gridKind(rel);
+        return !(kind && chosen.some((c) => Math.floor(c + 1e-6) === Math.floor(rel + 1e-6) && gridKind(c) && gridKind(c) !== kind));
+      };
+      for (let h0 = 0; h0 < 4; h0 += 2) {
+        // 반 마디 목표 개수: 세기 순위로 크게 (난이도 npb의 0.4배 ~ 1.2배/박), 구간 종류는 절반만 반영
+        const pr = halfRank(Math.floor((b0 + h0 - form.barPhase) / 2));
+        const wantH = 2 * cfg.npb * (0.4 + 0.8 * pr) * (1 + (kf - 1) * 0.5);
+        const before = chosen.length;
+        // 박마다 결을 고른다 (반 마디 안에서도 1박은 4분, 다음 박은 셋잇단처럼 바뀔 수 있게)
+        const wantB = wantH / 2;
+        let nAll = 0;
+        for (let u0 = h0; u0 < h0 + 2; u0++) {
+          const posOf = (c: number) => (c >= 1 ? Array.from({ length: Math.round(c) }, (_, i) => u0 + i / c) : u0 === h0 ? [u0] : []);
+          let L = LEVELS[LEVELS.length - 1];
+          let cov = 0;
+          for (const c of LEVELS) {
+            const pos = posOf(c);
+            const have = pos.filter((r) => at(r)).length;
+            // 목표보다 자리가 많아도 실제 소리 수가 목표 안이면 그 단위로 (빈 자리는 채우지 않음)
+            if (have > wantB * 1.3 + 1e-6 && c !== LEVELS[LEVELS.length - 1]) continue;
+            const cv = pos.length ? have / pos.length : 0;
+            // 셋잇단은 셋잇단 자리(1/3·2/3)가 둘 다 있고 16분 자리(1/4·3/4)엔 소리가 없어야 (16분 연타의 흔들림이 셋잇단으로 잡히곤 했다)
+            const tripOk = c !== 3 || (pos.slice(1).every((r) => at(r)) && !at(u0 + 0.25) && !at(u0 + 0.75));
+            // 바로 앞 박과 같은 결이면 조금 덜 차 있어도 이어 간다 (연타를 끊지 않게)
+            const thr = (c >= 3 ? 0.45 : c === 2 ? 0.5 : 0.35) - (c === prevL ? 0.15 : 0);
+            if (tripOk && cv >= thr) {
+              L = c;
+              cov = cv;
+              break;
+            }
+          }
+          prevL = L;
+          const pos = posOf(L);
+          nAll += pos.length;
+          const fillOk = pos.length <= wantB * 1.3 + 1e-6;
+          for (const r of pos) {
+            // 연타·일정한 박은 빈 자리도 채운다 (사람 맵은 스트림을 끊지 않는다)
+            if ((at(r) || (fillOk && L >= 1 && cov >= (L >= 3 ? 0.6 : 0.7))) && canAdd(r)) chosen.push(r);
+          }
+        }
+        const n = nAll;
+        // 그 단위 밖의 또렷한 소리 몇 개 (당김음 등)
+        const extra = inBar
+          .filter((sl) => sl.b >= b0 + h0 && sl.b < b0 + h0 + 2 && ok(sl) && sl.raw >= secRaw * 0.6)
+          .sort((a, b) => score(b) - score(a));
+        let room = Math.max(easy ? 0 : 1, Math.floor(n * 0.25));
+        for (const sl of extra) {
+          if (room <= 0 || chosen.length - before >= wantH * 1.3) break;
+          const rel = sl.b - b0;
+          if (chosen.some((c) => Math.abs(c - rel) < 1e-6) || !canAdd(rel)) continue;
+          chosen.push(rel);
+          room--;
+        }
       }
       picks = chosen.sort((a, b) => a - b);
+      // 같은 리듬의 앞 마디가 있으면 그 채보를 그대로 — 단, 이 마디에서 고른 쪽이 더 많이 잡으면(앞 마디는 곡 첫머리라
+      // 덜 잡는 등) 이것을 쓰고 이후 같은 마디들도 이것을 따르게 한다
+      if (same) {
+        if (same.picks.length >= picks.length) picks = same.picks;
+        else same.picks = picks;
+      }
     }
-    barKeys.push({ vec, picks, kind: sec.kind });
-    for (const rel of picks) {
+    barKeys.push({ vec, picks: picks!, kind: sec.kind });
+    for (const rel of picks!) {
       const b = b0 + rel;
       if (b - last < minGapBeats - 1e-6 || b <= 0) continue;
       out.push(b);

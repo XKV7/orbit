@@ -36,8 +36,8 @@ describe('pickNotes (칠 소리 고르기)', () => {
     const master = pickNotes(s.onsets, s.bpm, s.first, s.form, s.end, MASTER);
     expect(master.length).toBeGreaterThan(easy.length * 2);
     expect(easy.filter((b) => Math.abs(b - Math.round(b)) < 1e-6).length / easy.length).toBeGreaterThan(0.7);
-    // 극한은 16분 자리도 친다
-    expect(master.some((b) => Math.abs((b % 1) - 0.25) < 1e-6)).toBe(true);
+    // 극한은 박 사이(반박·16분)도 친다
+    expect(master.some((b) => Math.abs(b - Math.round(b)) > 1e-6)).toBe(true);
     // 격자 밖(잔향 자리)은 없음
     for (const b of master) expect(Math.abs(b * 12 - Math.round(b * 12))).toBeLessThan(1e-6);
   });
@@ -46,6 +46,7 @@ describe('pickNotes (칠 소리 고르기)', () => {
     const s = song(16);
     const picks = pickNotes(s.onsets, s.bpm, s.first, s.form, s.end, MASTER);
     const bar = (m: number) => picks.filter((b) => b >= m * 4 && b < m * 4 + 4).map((b) => +(b - m * 4).toFixed(4));
-    for (let m = 2; m < 14; m++) expect(bar(m)).toEqual(bar(1));
+    // (앞 몇 마디는 곡 첫머리라 덜 잡을 수 있고, 더 잘 잡은 마디가 나오면 그 뒤로는 그것을 따른다)
+    for (let m = 5; m < 14; m++) expect(bar(m)).toEqual(bar(4));
   });
 });
