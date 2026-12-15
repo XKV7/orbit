@@ -7,6 +7,7 @@ import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
 import { pickNotes, type PickConfig } from './notepick';
 import type { Action, Dir, LevelData } from './types';
+import { patternPlan } from './patternplan';
 
 /**
  * 음원 → 레벨 자동 생성. 순수 함수.
@@ -927,6 +928,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       maxBpm,
       // PGU는 박 단위 최소 간격 대신 초 단위 최소 간격으로만 거른다 (바탕 난이도의 반박·16분 하한이 고른 소리를 버려 U20이 초당 10타일에 머물렀다)
       minBeats: pg ? 1 / 13 : cfg.minBeats,
+      pattern: !!pg,
       minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
       maxGapBeats,
       style: STYLE_LEVEL[diff],
@@ -1042,6 +1044,8 @@ export function levelFromHits(
     form?: SongForm;
     /** 빈 곳을 채우기 시작하는 길이 (박, 기본 1.5) */
     maxGapBeats?: number;
+    /** 사람 맵 패턴으로 길 짜기 (PGU): 예전 길보다 많이 겹치지 않으면 패턴 길을 쓴다 */
+    pattern?: boolean;
   } = {},
 ): AutoResult | null {
   const beat = 60 / bpm;
@@ -1087,7 +1091,18 @@ export function levelFromHits(
   const intervals = hits.map((b, i) => b - (i === 0 ? 0 : hits[i - 1]));
 
   // 원작 맵처럼 꾸며 배치 (동타·트윌·빠른 구간 속도 변경)
-  const st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, opts.maxBpm ?? 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
+  let st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, opts.maxBpm ?? 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
+  if ((opts.pattern || PATTERN_MODE === 'force') && PATTERN_MODE !== 'off' && !intervals.some((g) => g <= 0)) {
+    const goal = (k: number) => STYLE_SWAY[Math.floor(Math.max(0, hits[Math.min(k, hits.length - 1)] ?? 0) / 32) % STYLE_SWAY.length];
+    let pp: StyledPlan | null = null;
+    for (const d of ['CW', 'CCW'] as Dir[]) {
+      const p = patternPlan(intervals, { bpm, maxBpm: opts.maxBpm ?? 250, startDir: d, goal });
+      const cand: StyledPlan = { turns: p.turns, pauses: p.pauses, mults: p.mults, twirls: p.twirls, dir: p.dir, holds: intervals.map(() => false), midspins: p.midspins, path: p.path, overlaps: countOverlaps(p.path) };
+      if (!pp || cand.overlaps! < pp.overlaps!) pp = cand;
+    }
+    const ovSt = st.overlaps ?? countOverlaps(st.path);
+    if (pp && (PATTERN_MODE === 'force' || pp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * 0.003)))) st = pp;
+  }
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;
@@ -1357,6 +1372,11 @@ export interface PathPlan {
  */
 /** 자동 채보 길의 큰 방향: 오른쪽(0°)으로 흘러가되 8마디(32박)마다 조금씩 비스듬히 — 사람 맵처럼 강줄기 모양 */
 const STYLE_SWAY = [0, 30, -25, 45, 10, -40, 20, -15];
+/** 시험용: 패턴 길을 늘 쓰기('force') · 쓰지 않기('off') · 보통('auto') */
+let PATTERN_MODE: 'auto' | 'force' | 'off' = 'off'; // 시험 중 — 아직 예전 길보다 낫지 않아 기본은 끔
+export function setPatternMode(v: 'auto' | 'force' | 'off'): void {
+  PATTERN_MODE = v;
+}
 
 /** 큰 방향에서 벗어나는 비용 (planPath goalWeight) */
 export let GOAL_W = 3;
