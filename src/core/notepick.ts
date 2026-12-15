@@ -23,6 +23,12 @@ export interface PickConfig {
   div: 2 | 4;
   /** 셋잇단(1/3박)도 */
   triplets: boolean;
+  /**
+   * 셋잇단을 '조금만': 친 타일 중 셋잇단 자리 비율 상한 (P10~G7). 곡에 셋잇단 소리가 분명할 때만 — 정박·1/3·2/3박이
+   * 모두 있고 16분·반박 자리엔 소리가 없는 박, 또는 2박에 걸친 2/3박 간격 셋잇단(정박·2/3·4/3박). 사람 맵 P7~P19
+   * 8개(TUF 레벨 확인): 셋잇단 자리 0~1.9%, 대개 2/3박 간격.
+   */
+  tripletRate?: number;
   /** 타일 사이 최소 시간 (초) */
   minGapSec: number;
 }
@@ -72,7 +78,9 @@ function snap(x: number, beatSec: number, cfg: PickConfig): { b: number; metric:
   if (cfg.triplets) {
     const q3 = Math.round(x * 3) / 3;
     const frac3 = ((q3 % 1) + 1) % 1;
-    if (frac3 > 1e-6) cands.push({ b: q3, metric: 0.45 });
+    // 조금만 모드: 16분 자리에 더 가까운 소리는 셋잇단으로 잡지 않는다 (16분을 안 쓰는 격자라 1/4박 소리가 1/3로 끌려갔다)
+    const near16 = cfg.tripletRate !== undefined && Math.abs(Math.round(x * 4) / 4 - x) <= Math.abs(q3 - x);
+    if (frac3 > 1e-6 && !near16) cands.push({ b: q3, metric: 0.45 });
   }
   let best: { b: number; metric: number } | null = null;
   let bestE = tol;
@@ -205,6 +213,10 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
   const barKeys: { vec: number[]; picks: number[]; kind: SectionKind }[] = [];
   let prevL = 0;
   let last = -Infinity;
+  const light = cfg.triplets && cfg.tripletRate !== undefined;
+  let tripHits = 0;
+  /** 조금만 모드에서 지금 셋잇단을 더 넣어도 되나 (지금까지 친 타일 대비 비율) */
+  const tripBudget = () => !light || tripHits + 3 <= (cfg.tripletRate ?? 0) * out.length + 1;
   for (let m = 0; barStart + m * 4 < nBeats; m++) {
     const b0 = barStart + m * 4;
     const b1 = b0 + 4;
@@ -260,7 +272,7 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
       // 자리를 친다. 16분이 대부분 차 있으면 빈 자리도 채워 연타(스트림)로 — 예전엔 소리마다 따로 골라 반박·16분·셋잇단이
       // 마구 섞였고(사람 맵 'R'과 같은 곡: 사람 16분 41%·반박 26%·1박 24%, 자동은 반박 40%·1박 5%·5/12박 같은 간격),
       // 16분 연타가 끊겨 곧은 줄 대신 계단 모양이 됐다.
-      const LEVELS = (cfg.triplets ? [4, 3, 2, 1, 0.5] : cfg.div === 4 ? [4, 2, 1, 0.5] : [2, 1, 0.5]).filter((L) => 1 / L >= minGapBeats - 1e-6);
+      const LEVELS = (cfg.triplets && !light ? [4, 3, 2, 1, 0.5] : light ? [...(cfg.div === 4 ? [4] : []), 3, 2, 1, 0.5] : cfg.div === 4 ? [4, 2, 1, 0.5] : [2, 1, 0.5]).filter((L) => 1 / L >= minGapBeats - 1e-6);
       const chosen: number[] = [];
       const canAdd = (rel: number) => {
         if (chosen.some((c) => Math.abs(c - rel) < minGapBeats - 1e-6)) return false;
@@ -276,6 +288,16 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
         // 박마다 결을 고른다 (반 마디 안에서도 1박은 4분, 다음 박은 셋잇단처럼 바뀔 수 있게)
         const wantB = wantH / 2;
         let nAll = 0;
+        // 조금만 모드: 2박에 걸친 2/3박 간격 셋잇단 (정박·2/3·4/3박에 소리, 반박·둘째 정박·1.5박엔 없음)
+        if (light && 2 / 3 >= minGapBeats - 1e-6 && tripBudget()) {
+          const tp = [h0, h0 + 2 / 3, h0 + 4 / 3];
+          const clear = ![0.5, 1, 1.5].some((d) => at(h0 + d));
+          if (clear && tp.every((r) => at(r)) && tp.every((r) => canAdd(r))) {
+            for (const r of tp) chosen.push(r);
+            prevL = 1.5;
+            continue;
+          }
+        }
         for (let u0 = h0; u0 < h0 + 2; u0++) {
           const posOf = (c: number) => (c >= 1 ? Array.from({ length: Math.round(c) }, (_, i) => u0 + i / c) : u0 === h0 ? [u0] : []);
           let L = LEVELS[LEVELS.length - 1];
@@ -284,10 +306,12 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
             const pos = posOf(c);
             const have = pos.filter((r) => at(r)).length;
             // 목표보다 자리가 많아도 실제 소리 수가 목표 안이면 그 단위로 (빈 자리는 채우지 않음)
-            if (have > wantB * 1.3 + 1e-6 && c !== LEVELS[LEVELS.length - 1]) continue;
+            if (have > wantB * 1.3 + 1e-6 && c !== LEVELS[LEVELS.length - 1] && !(light && c === 3)) continue;
             const cv = pos.length ? have / pos.length : 0;
             // 셋잇단은 셋잇단 자리(1/3·2/3)가 둘 다 있고 16분 자리(1/4·3/4)엔 소리가 없어야 (16분 연타의 흔들림이 셋잇단으로 잡히곤 했다)
-            const tripOk = c !== 3 || (pos.slice(1).every((r) => at(r)) && !at(u0 + 0.25) && !at(u0 + 0.75));
+            const tripOk =
+              c !== 3 ||
+              (pos.slice(1).every((r) => at(r)) && !at(u0 + 0.25) && !at(u0 + 0.75) && (!light || (!!at(u0) && !at(u0 + 0.5) && tripBudget())));
             // 바로 앞 박과 같은 결이면 조금 덜 차 있어도 이어 간다 (연타를 끊지 않게)
             const thr = (c >= 3 ? 0.45 : c === 2 ? 0.5 : 0.35) - (c === prevL ? 0.15 : 0);
             if (tripOk && cv >= thr) {
@@ -322,12 +346,15 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
       picks = chosen.sort((a, b) => a - b);
       // 같은 리듬의 앞 마디가 있으면 그 채보를 그대로 — 단, 이 마디에서 고른 쪽이 더 많이 잡으면(앞 마디는 곡 첫머리라
       // 덜 잡는 등) 이것을 쓰고 이후 같은 마디들도 이것을 따르게 한다
-      if (same) {
+      // (조금만 모드: 셋잇단이 든 마디를 베끼면 셋잇단이 상한을 넘을 때는 베끼지 않는다)
+      const tripCopy = light && same && !tripBudget() && same.picks.some((r) => gridKind(r) === 'T');
+      if (same && !tripCopy) {
         if (same.picks.length >= picks.length) picks = same.picks;
         else same.picks = picks;
       }
     }
     barKeys.push({ vec, picks: picks!, kind: sec.kind });
+    if (light) tripHits += picks!.filter((r) => gridKind(r) === 'T').length;
     for (const rel of picks!) {
       const b = b0 + rel;
       if (b - last < minGapBeats - 1e-6 || b <= 0) continue;
