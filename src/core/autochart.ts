@@ -21,6 +21,8 @@ export type AutoDifficulty = 'easy' | 'normal' | 'hard' | 'expert' | 'master' | 
 
 export interface AutoOptions {
   difficulty?: AutoDifficulty;
+  /** PGU 난이도 1~60 (P1~P20·G1~G20·U1~U20). 주면 difficulty 대신 이것으로 밀도·최소 간격·공전 속도 상한을 정한다 */
+  pgu?: number;
   /** 지정하면 추정 대신 사용. */
   bpm?: number;
   /** 첫 박 시각 (bpm과 함께 지정). */
@@ -93,6 +95,45 @@ export const DIFF_LABEL: Record<AutoDifficulty, string> = {
 };
 
 const EPS = 1e-6;
+
+/** 자동 채보에서 고를 PGU 단계 (사용자: P·G·U 각각 1·5·10·15·20) */
+export const PGU_STEPS = [1, 5, 10, 15, 20, 21, 25, 30, 35, 40, 41, 45, 50, 55, 60];
+
+/** PGU 기준점: [pgu, 한 박 목표 개수, 최소 간격(초), 공전 속도 상한] — 사이는 선형 보간 */
+const PGU_ANCHORS: [number, number, number, number][] = [
+  [1, 0.6, 0.34, 220],
+  [5, 0.9, 0.26, 250],
+  [10, 1.2, 0.19, 300],
+  [15, 1.5, 0.15, 340],
+  [20, 1.8, 0.13, 420],
+  [21, 2.0, 0.12, 480],
+  [25, 2.3, 0.1, 520],
+  [30, 2.7, 0.09, 560],
+  [35, 3.0, 0.085, 600],
+  [40, 3.3, 0.075, 660],
+  [41, 3.5, 0.07, 700],
+  [45, 3.8, 0.065, 720],
+  [50, 4.2, 0.06, 760],
+  [55, 4.6, 0.055, 800],
+  [60, 5.0, 0.05, 840],
+];
+
+/** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
+export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>; pick: PickConfig; maxSpin: number } {
+  const g = Math.max(1, Math.min(60, Math.round(pgu)));
+  let i = 0;
+  while (i < PGU_ANCHORS.length - 2 && PGU_ANCHORS[i + 1][0] <= g) i++;
+  const [p0, n0, m0, s0] = PGU_ANCHORS[i];
+  const [p1, n1, m1, s1] = PGU_ANCHORS[i + 1];
+  const t = p1 > p0 ? Math.max(0, Math.min(1, (g - p0) / (p1 - p0))) : 0;
+  const lerp = (a: number, b: number) => a + (b - a) * t;
+  const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
+  return {
+    base,
+    pick: { npb: lerp(n0, n1), div: g >= 18 ? 4 : 2, triplets: g >= 28, minGapSec: lerp(m0, m1) },
+    maxSpin: Math.round(lerp(s0, s1)),
+  };
+}
 
 
 function percentile(xs: number[], p: number): number {
@@ -360,33 +401,95 @@ export interface StyledPlan extends PathPlan {
  * 꾸민 길이 꾸미지 않은 길보다 더 겹치면 동타부터 빼고 다시.
  * hitBeats[i] = i+1번 타일을 치는 박, accents[i] = 그 소리 세기 (없으면 박 위치로).
  */
+/**
+ * 레벨 기준 속도 배율 (0.5·1·2배): 레벨 시작 BPM 자체를 바꾸는 것이라 토끼·달팽이 아이콘이 생기지 않는다.
+ * 빠른 곡의 1박만 있는 채보는 0.5배(1박 = 90°)로, 16분이 많은 채보는 2배(16분 = 90°)로 — 곧은 줄이 40% 안팎, 45°보다
+ * 뾰족한 타일·360° 머리핀이 적은 쪽. (예전: 늘 1배라 쉬운 난이도는 93%가 곧은 줄, 어려운 난이도는 16분마다 속도 변경)
+ */
+export function chooseBaseMult(gaps: number[], bpm: number, maxBpm: number): number {
+  const gs = gaps.filter((g) => g > 1e-9);
+  if (!gs.length) return 1;
+  let best = 1;
+  let bestS = Infinity;
+  for (const b of [1, 0.5, 2]) {
+    if (bpm * b > maxBpm + 1e-6 || bpm * b < 60) continue;
+    let straight = 0;
+    let sharp = 0;
+    let over = 0;
+    let stair = 0;
+    for (let i = 0; i < gs.length; i++) {
+      const g = gs[i];
+      const x = g * b;
+      // 90° 타일이 잇따르면 매 타일 트윌(계단)이 필요하다
+      if (i > 0 && Math.abs(x - 0.5) < 1e-9 && Math.abs(gs[i - 1] * b - 0.5) < 1e-9) stair++;
+      if (Math.abs(x - 1) < 1e-9) straight++;
+      if (x < 0.5 - 1e-9) sharp++;
+      // 2박(360°)은 지나온 길로 되돌아가는 머리핀
+      if (x > 1.75 + 1e-9) over++;
+    }
+    const n = gs.length;
+    const sc = Math.abs(straight / n - 0.4) + (2 * sharp) / n + (8 * over) / n + stair / n + (b !== 1 ? 0.05 : 0);
+    if (sc < bestS - 1e-9) {
+      bestS = sc;
+      best = b;
+    }
+  }
+  return best;
+}
+
 export function planStyled(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn?: boolean[], bpm = 120, maxBpm = 250, secMult?: (beat: number) => number): StyledPlan {
+  // (원곡 그대로(꾸미기 5)는 예전처럼 1배에서 시작해 빠른 구간만 속도를 올린다)
+  const base = secMult || !BASE_ON || level >= 5 ? 1 : chooseBaseMult(gapsIn, bpm, maxBpm);
+  if (base === 1) return planStyledBase(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult);
+  const st = planStyledBase(
+    gapsIn.map((g) => g * base),
+    hitBeats,
+    accents,
+    level,
+    holdsIn,
+    bpm * base,
+    maxBpm,
+    secMult,
+    // 기준 2배면 0.5배(= 곡 템포)로 돌아갈 수 있어야 1.5박 쉼이 머리핀·제자리 공전이 되지 않는다
+    base > 1 ? [1 / base] : [],
+  );
+  return { ...st, mults: st.mults.map((m) => m * base) };
+}
+
+function planStyledBase(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn: boolean[] | undefined, bpm: number, maxBpm: number, secMult?: (beat: number) => number, slowMults: number[] = []): StyledPlan {
   // 반박이 많은 채보(#160 이후 보통·어려움): 구간별 배율(곧은 줄·직각이 섞임)과 예전 방식(구간 배율 1.5·0.75) 둘 다 짜 보고
   // 덜 겹치는 쪽 — 배율을 고르는 쪽은 곧은 줄이 길어 지나온 길과 부딪히는 곡이 있었다
   const halfShare = gapsIn.filter((g) => Math.abs(g - 0.5) < 1e-6).length / Math.max(1, gapsIn.length);
-  const realFine = gapsIn.some((g) => g > 0 && g < 0.5 - 1e-9);
+  // 기준 배율을 올렸으면(빠른 연타 곡) 구간별 배율 고르기로 — 느린 구간은 원래 템포로 돌아가야 1박이 머리핀이 되지 않는다
+  const realFine = gapsIn.some((g) => g > 0 && g < 0.5 - 1e-9) || slowMults.length > 0;
   if (!realFine && halfShare > 0.3) {
-    const a = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, true);
-    const b = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, false);
+    const a = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, true, slowMults);
+    const b = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, false, slowMults);
     const ov = (p: StyledPlan) => p.overlaps ?? countOverlaps(p.path);
-    return ov(a) <= ov(b) + Math.max(2, ov(b) * 0.2) ? a : b;
+    // 겹침이 비슷하면 곧은 줄 비율이 사람 맵(약 40%)에 가까운 쪽 — 배율 고르기는 반박을 모두 곧게 펴 곧은 줄만 남곤 했다
+    const st = (p: StyledPlan) => {
+      const t = p.turns.filter((x, k) => x > 1e-9 && !p.midspins.includes(k));
+      return t.filter((x) => Math.abs(x - 1) < 1e-9 || Math.abs(x - 2) < 1e-9).length / Math.max(1, t.length);
+    };
+    const sc = (p: StyledPlan) => ov(p) + Math.abs(st(p) - 0.4) * DUAL_W;
+    return sc(a) <= sc(b) ? a : b;
   }
-  const main = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, realFine);
+  const main = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, realFine, slowMults);
   // 그래도 많이 겹치면 다른 방식(구간별 배율 고르기 켬/끔)도 짜 보고 덜 겹치는 쪽
   const ovMain = main.overlaps ?? countOverlaps(main.path);
   if (ovMain > Math.max(10, gapsIn.length * 0.02)) {
-    const alt = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, !realFine);
+    const alt = planStyledImpl(gapsIn, hitBeats, accents, level, holdsIn, bpm, maxBpm, secMult, !realFine, slowMults);
     // (트윌이 훨씬 많아지면 쓰지 않는다 — 135°·270°로 매 타일 트윌하는 길이 나왔다)
     if ((alt.overlaps ?? countOverlaps(alt.path)) < ovMain * 0.7 && alt.twirls.length <= main.twirls.length * 1.5) return alt;
   }
   return main;
 }
 
-function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn: boolean[] | undefined, bpm: number, maxBpm: number, secMult: ((beat: number) => number) | undefined, fineIn: boolean): StyledPlan {
+function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] | null, level: number, holdsIn: boolean[] | undefined, bpm: number, maxBpm: number, secMult: ((beat: number) => number) | undefined, fineIn: boolean, slowMults: number[] = []): StyledPlan {
   const acc0 = accents ?? hitBeats.map((b) => (Math.abs(b / 16 - Math.round(b / 16)) < 1e-6 ? 1 : Math.abs(b / 4 - Math.round(b / 4)) < 1e-6 ? 0.5 : 0.1));
   const onGrid = (b: number, unit: number) => Math.abs(b / unit - Math.round(b / unit)) < 1e-6;
   const straight = (t: number) => Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
-  const ms = [...SPEED_MULTS, ...tupletMults(gapsIn)].filter((m) => m <= 2 || bpm * m <= maxBpm + 1e-6);
+  const ms = [...SPEED_MULTS, ...tupletMults(gapsIn)].filter((m) => m <= 2 || bpm * m <= maxBpm + 1e-6).concat(slowMults);
   // fineIn: 구간별 배율을 고른다 (반박이 많을 때도 — 1배로 두면 반박마다 90°로 꺾여 길이 격자처럼 엉켰다)
   const fine = fineIn;
 
@@ -460,17 +563,22 @@ function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] 
       return 1;
     };
     // 구간 배율 (secMult): 촘촘하지 않은 곡에서 박 = 180°(곧은 길)만 이어지지 않게 — 드랍·벌스는 1.5배(1박 270°·반박 135°)
-    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), 12, ms, 8) : gaps.map((g, k) => {
+    const fixed = fine ? chooseMults(gaps.map((g, k) => (g > 0 ? g : nextNonZero(k))), level >= 5 ? 12 : SPEED_CHANGE_COST, ms, level >= 5 ? 8 : 200, level >= 5 ? 0 : STAIR_COST, level >= 5 ? 5 : HAIRPIN_COST) : gaps.map((g, k) => {
           // 구간 배율로 2바퀴(360°)를 넘으면 일시 공전(Pause)이 생긴다 — 사람 맵엔 거의 없어 그 타일만 1배로
           const sm = secMult?.(hb[k]) ?? 1;
           return g * sm > 2 + 1e-9 && g <= 2 + 1e-9 ? 1 : sm;
         });
     const coarseMs = [...new Set(fixed)];
+    // 마법진: 같은 간격이 이어지는 곳을 정다각형으로 한두 바퀴 돌린다 (원작 맵의 세모·네모·육각 모양) — 그 묶음 안은 겹쳐도 된다
+    const loopRanges = withBias ? magicLoops(gaps, fixed, hb, zero, level) : [];
+    const loops = new Set<number>();
+    for (const [a, b] of loopRanges) for (let k = a; k <= b; k++) loops.add(k);
+    for (const [a, b] of loopRanges) chains.push([a - 2, b + 3]);
     const same = (i: number, j: number) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b);
     const spikes = spikeSet(zero);
     // 큰 방향: 오른쪽(0°)으로 흘러가되 8마디마다 조금씩 비스듬히 (사람 맵처럼 강줄기 모양)
     const goal = (k: number) => STYLE_SWAY[Math.floor(Math.max(0, hb[Math.min(k, hb.length - 1)] ?? 0) / 32) % STYLE_SWAY.length];
-    const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))), spike: spikeTurn(bpm), spikes, goal, goalWeight: GOAL_W };
+    const extra = { twirlBias: bias, zero, holds: new Set(holds.flatMap((h, k) => (h ? [k] : []))), spike: spikeTurn(bpm), spikes, goal, goalWeight: GOAL_W, loops };
     // 앞보기 길이 × 시작 방향 여러 가지 중 가장 덜 겹치는 것
     // 겹침이 가장 적고, 같으면 속도 변경이 적은 것 (속도 아이콘이 많으면 읽기 어렵다)
     let best: { p: PathPlan; path: number[]; score: number } | null = null;
@@ -512,11 +620,48 @@ function planStyledImpl(gapsIn: number[], hitBeats: number[], accents: number[] 
     const st = build(m, t);
     // 겹침이 늘거나 속도 변경이 크게 늘면(아이콘이 많아 읽기 어렵다) 쓰지 않는다
     // (꾸민 길은 큰 방향을 따라 흐르므로 겹침이 아주 조금 늘어도 그쪽 — 예전 배치기는 제멋대로 돌아다니며 뭉쳤다)
-    if ((st.overlaps ?? countOverlaps(st.path)) <= base + Math.max(2, Math.ceil(gapsIn.length * 0.003)) && changes(st) <= plainCh + Math.max(2, Math.ceil(plainCh * 0.1))) return st;
+    if ((st.overlaps ?? countOverlaps(st.path)) <= base + Math.max(3, Math.ceil(gapsIn.length * 0.005)) && changes(st) <= plainCh + Math.max(2, Math.ceil(plainCh * 0.1))) return st;
   }
   // 속도 변경 조건 때문에 못 쓴 경우에도, 꾸미지 않은 길(큰 방향 포함)이 예전 배치기만큼 덜 겹치면 그쪽
   if (fallback !== plain && (plain.overlaps ?? countOverlaps(plain.path)) <= base + Math.max(2, Math.ceil(gapsIn.length * 0.003))) return plain;
   return fallback;
+}
+
+/** 정다각형이 되는 회전(배율 적용 박): 1/3박 = 세모, 1/2 = 네모, 2/3 = 육각, 3/4 = 팔각 */
+const LOOP_SIDES: [number, number][] = [
+  [1 / 3, 3],
+  [0.5, 4],
+  [2 / 3, 6],
+  [0.75, 8],
+];
+
+/**
+ * 마법진 자리: 같은 간격(배율 포함)이 한 바퀴 넘게 이어지고 반 마디에서 시작하는 곳. 꾸미기 수준 2(P20·어려움) 이상,
+ * 100타일에 하나 남짓·서로 8마디 넘게 떨어져서. 돌아온 자리에서 길이 이어진다.
+ */
+export function magicLoops(gaps: number[], mults: number[], hb: number[], zero: Set<number>, level: number): [number, number][] {
+  if (level < 2 || level >= 5 || !LOOPS_ON) return [];
+  const out: [number, number][] = [];
+  const want = Math.max(1, Math.floor(gaps.length / 110));
+  let lastBeat = -Infinity;
+  for (let k = 8; k < gaps.length - 8 && out.length < want; k++) {
+    if (zero.has(k) || !(gaps[k] > 0)) continue;
+    const x = gaps[k] * mults[k];
+    const side = LOOP_SIDES.find(([t]) => Math.abs(t - x) < 1e-6);
+    if (!side) continue;
+    const b0 = hb[k - 1] ?? 0;
+    if (Math.abs(b0 / 2 - Math.round(b0 / 2)) > 1e-6 || b0 - lastBeat < 32) continue;
+    let run = 0;
+    while (k + run < gaps.length && !zero.has(k + run) && Math.abs(gaps[k + run] * mults[k + run] - x) < 1e-6 && mults[k + run] === mults[k]) run++;
+    const n = side[1];
+    if (run < n) continue;
+    // 한 바퀴, 길게 이어지면 두 바퀴 (뒤에 최소 한 타일은 다른 간격이 와서 빠져나간다)
+    const len = run >= 2 * n + 1 ? 2 * n : n;
+    out.push([k, k + len - 1]);
+    lastBeat = b0;
+    k += len;
+  }
+  return out;
 }
 
 /** 꾸민 길 → 이벤트 (트윌·일시 공전·속도 변경·미드스핀·홀드) */
@@ -685,7 +830,8 @@ export function decorateLevel(level: LevelData, samples: Float32Array, sampleRat
 }
 
 export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoOptions = {}): AutoResult | null {
-  const diff = opts.difficulty ?? 'normal';
+  const pg = opts.pgu ? pguConfig(opts.pgu) : null;
+  const diff = pg?.base ?? opts.difficulty ?? 'normal';
   if (diff === 'full') return autoChartFull(samples, sampleRate, { bpm: opts.bpm, offset: opts.offset, title: opts.title, songFile: opts.songFile, sensitivity: opts.sensitivity, effects: opts.effects });
   const cfg = DIFF_CFG[diff];
   let est: { bpm: number; offset: number } | null = opts.bpm && opts.bpm > 0 ? { bpm: opts.bpm, offset: opts.offset ?? 0 } : null;
@@ -731,7 +877,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   const form = analyzeForm(samples, sampleRate, bpm, first, onsets);
   // 칠 소리: 난이도별 밀도 목표 + 구간마다 레이어 따라가기 + 반복 마디는 같은 채보 (notepick.ts).
   // 촘촘한 난이도는 작은 소리까지 잡은 onset으로.
-  const pc = PICK_CFG[diff as Exclude<AutoDifficulty, 'full'>];
+  const pc = pg?.pick ?? PICK_CFG[diff as Exclude<AutoDifficulty, 'full'>];
   const pickOnsets = pc.npb >= 2.5 ? detectOnsets(samples, sampleRate, { sensitivity: 0.7, minGap: 0.04 }) : onsets;
   const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
   const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
@@ -751,14 +897,17 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     for (let t = t0 + 0.25 * beat; t < t1 - 0.2 * beat; t += 0.05) min = Math.min(min, lvl(t));
     return min !== Infinity && min >= start * 0.55;
   };
+  void sustain;
   const res = levelFromHits(picked, bpm, first, {
-    form,
-    maxBpm: MAX_SPIN_BPM[diff as Exclude<AutoDifficulty, 'full'>],
+    // 구간 배율(1.5배 토끼·0.75배 달팽이로 길 모양을 꺾던 것)은 쓰지 않는다 — 속도 아이콘이 많아 읽기 어려웠다(사용자).
+    // 길 모양은 타일 각도(반박 90°·1박 180°·1.5박 270°)와 마법진으로 낸다.
+    maxBpm: pg?.maxSpin ?? MAX_SPIN_BPM[diff as Exclude<AutoDifficulty, 'full'>],
     minBeats: cfg.minBeats,
-    minGapSec: cfg.minGapSec,
+    minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
+    maxGapBeats: pg && opts.pgu! <= 5 ? 2 : 1.5,
     style: STYLE_LEVEL[diff],
     accent: (b) => onsetStrength(o, first + b * beat),
-    sustain,
+    // 홀드는 넣지 않는다 — 긴 홀드는 제자리 공전(Pause)을 함께 넣어야 해서 '필요 없는 공전 구간'이 생겼다(사용자)
     fill,
     title: opts.title,
     songFile: opts.songFile,
@@ -766,6 +915,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     previewStart: Math.max(0, (samples.length / sampleRate) * 0.3),
   });
   if (res && opts.effects !== false) res.level = withEffects(res.level, form, bpm, first, fxSeed(samples, bpm));
+  if (res && opts.pgu) res.level.meta = { ...res.level.meta, pgu: Math.max(1, Math.min(60, Math.round(opts.pgu))) };
   return res;
 }
 
@@ -847,10 +997,14 @@ export function levelFromHits(
     maxBpm?: number;
     /** 곡 구조: 드랍·벌스는 길 모양을 꺾는다 (박 = 270°) */
     form?: SongForm;
+    /** 빈 곳을 채우기 시작하는 길이 (박, 기본 1.5) */
+    maxGapBeats?: number;
   } = {},
 ): AutoResult | null {
   const beat = 60 / bpm;
   const minBeats = opts.minBeats ?? 0.5;
+  /** 이보다 긴 빈 곳은 박에 맞춰 채운다 (P 초반은 2박까지 비워 둔다) */
+  const maxGap = opts.maxGapBeats ?? 1.5;
   const minGap = opts.minGapSec ?? MIN_GAP_SEC;
   const fill = [...(opts.fill ?? [])].sort((x, y) => x - y);
   const hits: number[] = [];
@@ -859,7 +1013,7 @@ export function levelFromHits(
   let prev = 0;
   for (const b of [...beats].sort((x, y) => x - y)) {
     if (b <= 0) continue;
-    while (b - prev > 1.5 + 1e-9) {
+    while (b - prev > maxGap + 1e-9) {
       // 소리가 길게 이어지면 빈 곳을 채우지 않고 홀드 (2박까지)
       if (b - prev <= 2 + 1e-9 && hits.length > 0 && opts.sustain?.(prev, b)) {
         holdAt.add(hits.length);
@@ -867,7 +1021,7 @@ export function levelFromHits(
       }
       // 다음 채움 위치: prev+1에 가장 가까운 소리 (prev+0.5 ~ prev+1.5, 다음 타격 0.5박 전까지)
       const lo = prev + Math.max(0.5, minGap / beat);
-      const hi = Math.min(prev + 1.5, b - Math.max(minBeats, minGap / beat));
+      const hi = Math.min(prev + maxGap, b - Math.max(minBeats, minGap / beat));
       let pickB = prev + 1;
       let best = Infinity;
       for (const f of fill) {
@@ -1079,14 +1233,14 @@ const SPEED_MULTS = [1, 2, 3, 4, 6, 8];
  * 비터비로 '보이는 박이 보기 좋은 범위(½~2박, 곧은길=1박)' 비용 + 변경 비용의 합이 가장 작은 배율 열을 고른다.
  * 2박을 넘는 간격은 일시 공전(Pause)으로 버틸 수 있어 4박까지 허용 (비용 있음).
  */
-export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SPEED_MULTS, pauseCost = 0): number[] {
+export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SPEED_MULTS, pauseCost = 0, stairCost = 0, hairpin = 5): number[] {
   const n = gaps.length;
   if (!n) return [];
   const M = mults;
   // 보이는 회전 x박: ½~1½박(90°~270°)이 보기 좋고, 2박 가까이면 길이 되돌아와 겹친다 (360° 머리핀)
   // ¼~½박(45°~90°)은 날카로워 비용이 크지만, 속도 상한 때문에 필요할 때는 허용
   const turnCost = (t: number) =>
-    (t < 0.25 - 1e-9 ? Infinity : t < 0.5 - 1e-9 ? 3 + (0.5 - t) * 8 : t <= 1.5 + 1e-9 ? (Math.abs(t - 0.5) < 1e-9 ? HALF_TURN_COST : Math.abs(Math.log2(t)) * (t < 1 ? 1.4 : 1.2)) : 5) + oddAngleCost(t);
+    (t < 0.25 - 1e-9 ? Infinity : t < 0.5 - 1e-9 ? 3 + (0.5 - t) * 8 : t <= 1.5 + 1e-9 ? (Math.abs(t - 0.5) < 1e-9 ? HALF_TURN_COST : Math.abs(Math.log2(t)) * (t < 1 ? 1.4 : 1.2)) : t >= 1.9 ? hairpin : 5) + oddAngleCost(t);
   const tileCost = (g: number, m: number) => {
     const x = g * m;
     if (x <= 2 + 1e-9) return turnCost(x);
@@ -1101,7 +1255,8 @@ export function chooseMults(gaps: number[], changeCost = 8, mults: number[] = SP
     const prev = cost;
     const bk: number[] = [];
     cost = M.map((m, j) => {
-      const tc = tileCost(gaps[k], m);
+      // 90° 타일이 이어지면 계단(매 타일 트윌) 또는 제자리 네모가 된다 — 길게 이어지면 속도를 올려 곧게 펴는 편이 읽기 쉽다
+      const tc = tileCost(gaps[k], m) + (stairCost && Math.abs(gaps[k] * m - 0.5) < 1e-9 && Math.abs(gaps[k - 1] * m - 0.5) < 1e-9 ? stairCost : 0);
       let best = Infinity;
       let arg = j;
       for (let i = 0; i < M.length; i++) {
@@ -1152,6 +1307,29 @@ const STYLE_SWAY = [0, 30, -25, 45, 10, -40, 20, -15];
 
 /** 큰 방향에서 벗어나는 비용 (planPath goalWeight) */
 export let GOAL_W = 3;
+export let LOOPS_ON = true;
+/** 2박(360°) 머리핀 타일 비용 — 지나온 길로 되돌아가 겹친다. 예전 5라 속도를 올린 구간의 1박이 줄줄이 머리핀이 됐다 */
+export let HAIRPIN_COST = 25;
+export let BASE_ON = true;
+export let DUAL_W = 40;
+export function setTune(o: { base?: boolean; dualW?: number; scc?: number }): void {
+  if (o.base !== undefined) BASE_ON = o.base;
+  if (o.dualW !== undefined) DUAL_W = o.dualW;
+  if (o.scc !== undefined) SPEED_CHANGE_COST = o.scc;
+}
+export function setLoops(v: boolean): void {
+  LOOPS_ON = v;
+}
+/** 속도 변경 한 번의 비용 — 토끼·달팽이 아이콘이 많으면 읽기 어렵다(사용자). 예전 12 */
+export let SPEED_CHANGE_COST = 30;
+/** 90° 타일이 이어질 때 더하는 비용 (chooseMults stairCost) */
+export let STAIR_COST = 1.5;
+export function setStairCost(v: number): void {
+  STAIR_COST = v;
+}
+export function setSpeedChangeCost(v: number): void {
+  SPEED_CHANGE_COST = v;
+}
 /** 반 바퀴(90°) 타일 비용 — 사람 맵은 반박을 90°로 많이 둔다 (예전 1.4는 거의 모든 반박을 속도를 올려 곧게 폈다) */
 export let HALF_TURN_COST = 0.6;
 export function setHalfTurnCost(v: number): void {
@@ -1194,6 +1372,8 @@ export function planPath(
      */
     goal?: (k: number) => number;
     goalWeight?: number;
+    /** 마법진 타일: 회전 방향을 바꾸지 않고, 겹침 검사도 하지 않는다 (같은 모양을 제자리에서 돈다) */
+    loops?: Set<number>;
   } = {},
 ): PathPlan {
   const split0 = (x: number) => (x <= 2 + 1e-9 ? { turn: x, pause: 0 } : { turn: x - 2 * Math.ceil((x - 2) / 2 - 1e-9), pause: 2 * Math.ceil((x - 2) / 2 - 1e-9) });
@@ -1281,7 +1461,7 @@ export function planPath(
       let a = angleOf(h, false, t, dd);
       let nx = x + TILE_LEN * Math.cos(degToRad(a));
       let ny = y + TILE_LEN * Math.sin(degToRad(a));
-      if (clash(nx, ny)) {
+      if (!extra.loops?.has(k + j) && clash(nx, ny)) {
         const alt = angleOf(h, false, t, flipDir(dd));
         const ax = x + TILE_LEN * Math.cos(degToRad(alt));
         const ay = y + TILE_LEN * Math.sin(degToRad(alt));
@@ -1339,14 +1519,15 @@ export function planPath(
       const pause = sp0.pause;
       const turn = Math.max(1e-3, sp0.turn - carry * m);
       const straight = Math.abs(turn - 1) < 1e-9 || Math.abs(turn - 2) < 1e-9;
-      for (const d of straight || extra.noTwirl ? [dir] : [dir, flipDir(dir)]) {
+      const inLoop = !!extra.loops?.has(k);
+      for (const d of straight || extra.noTwirl || inLoop ? [dir] : [dir, flipDir(dir)]) {
         const angle = angleOf(heading, k === 0 && !seed, turn, d);
-        const free = run(k, angle, m, d);
+        const free = inLoop ? lookahead + 1 : run(k, angle, m, d);
         // 구간 배율이 정해져 있으면 거기서 벗어나는 데 큰 비용 (겹침을 피할 때만)
         const mc = fixedMults ? (m !== fixedMults[k] ? 125 : 0) : m !== curM ? 2.5 : 0;
         // 큰 방향은 몇 칸 앞 타일에서 새 타일까지의 방향으로 본다 (한 칸씩이면 방향을 맞추려 트윌이 너무 잦았다)
         let drift = 0;
-        if (extra.goal && k > 0) {
+        if (extra.goal && k > 0 && !inLoop) {
           const i0 = Math.max(0, xs.length - 1 - GOAL_SPAN);
           const nx = xs[xs.length - 1] + TILE_LEN * Math.cos(degToRad(angle)) - xs[i0];
           const ny = ys[ys.length - 1] + TILE_LEN * Math.sin(degToRad(angle)) - ys[i0];

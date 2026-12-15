@@ -178,6 +178,41 @@ export const DIFFICULTY_CHOICES = [
   { value: 'full' as const, label: '원곡 그대로', hint: '들리는 소리 하나하나 전부 (빠른 연타까지)' },
 ];
 
+/** 자동 채보 난이도 — P·G·U 각각 1·5·10·15·20 (15단계, 사용자) */
+export const AUTO_PGU_STEPS = [1, 5, 10, 15, 20, 21, 25, 30, 35, 40, 41, 45, 50, 55, 60];
+const PGU_HINT: Record<string, string> = { P: '쉬움 — 1박·반박 위주', G: '중간 — 16분·셋잇단 섞임', U: '어려움 — 긴 16분 연타' };
+
+/** PGU 난이도 고르기 창 (P·G·U 줄마다 다섯 단계). 취소하면 null. */
+export function pguChoiceBox(title: string, message: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const done = (v: number | null) => {
+      wrap.remove();
+      resolve(v);
+    };
+    const rows = ['P', 'G', 'U'].map((tier, r) =>
+      h(
+        'div',
+        { class: 'col', style: 'gap:4px;margin:6px 0' },
+        h('span', { class: 'dim', style: 'font-size:12px' }, PGU_HINT[tier]),
+        h(
+          'div',
+          { class: 'row', style: 'gap:6px;flex-wrap:wrap' },
+          ...AUTO_PGU_STEPS.slice(r * 5, r * 5 + 5).map((n) =>
+            h('button', { class: 'btn', style: `min-width:64px;color:${pguColor(n)};border-color:${pguColor(n)}`, onclick: () => done(n) }, pguLabel(n) ?? String(n)),
+          ),
+        ),
+      ),
+    );
+    const wrap = h(
+      'div',
+      { class: 'modal-wrap ui-interactive' },
+      h('div', { class: 'modal' }, h('h2', null, title), h('div', { class: 'modal-body' }, h('p', null, message)), ...rows, h('div', { class: 'row end' }, h('button', { class: 'btn ghost', onclick: () => done(null) }, '취소'))),
+    );
+    document.body.appendChild(wrap);
+    (wrap.querySelector('.row .btn') as HTMLButtonElement)?.focus();
+  });
+}
+
 export const SENSITIVITY_CHOICES = [
   { value: '0.3' as const, label: '낮음', hint: '킥·스네어 같은 큰 소리 위주' },
   { value: '0.55' as const, label: '보통', hint: '대부분의 소리' },
