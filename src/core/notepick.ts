@@ -28,6 +28,8 @@ export interface PickConfig {
   tps?: number;
   /** 초당 목표를 채우려고 빈 자리 채우기 문턱을 낮출 수 있는 하한 (없으면 FILL_MIN). 높은 단계일수록 낮게(연타 더) */
   fillMin?: number;
+  /** 따라가는 레이어가 아닌 작은 소리 자리도 칠 자리로 (G·U — 채우기 대신 곡의 실제 소리로 밀도를 올린다) */
+  looseAt?: boolean;
   /** 셋잇단(1/3박)도 */
   triplets: boolean;
   /**
@@ -129,7 +131,8 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
   const dur = Math.max(1, songEnd - first);
   const want = cfg.tps;
   let npb = want * beat;
-  let fill = 1;
+  // 채우기 문턱은 단계마다 고정 — 모자란다고 계속 낮추면 소리 없는 자리까지 같은 연타로 메워졌다(사용자)
+  const fill = cfg.fillMin ?? 1;
   let best: number[] = [];
   let bestErr = Infinity;
   for (let i = 0; i < 7; i++) {
@@ -145,7 +148,7 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
     npb *= Math.max(0.6, Math.min(2.2, k));
     // 모자라도 빈 자리 채우기는 조금만 느슨하게 — 예전엔 문턱을 0.12까지 낮춰 소리 없는 자리까지 메워, U20이 곡 내내
     // 같은 1/12박 일자 연타(간격 99%가 한 가지, 1152타일 직선)가 됐다(사용자). 곡에 소리가 없으면 목표보다 성겨도 된다.
-    if (k > 1) fill = Math.max(cfg.fillMin ?? FILL_MIN, fill / Math.min(1.8, k));
+
   }
   return best;
 }
@@ -320,7 +323,7 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
       // 처음부터 끝까지 같은 반박 연타가 됐다 (사람 맵은 멜로디·킥 리듬을 따라 쉼표가 있다)
       const at = (rel: number) => {
         const sl = slots.get((b0 + rel).toFixed(4));
-        return ok(sl) && (sl!.sb[lead] >= 0.4 || Math.max(...sl!.sb) >= AT_ANY || sl!.raw >= secRaw * 0.6) ? sl! : null;
+        return ok(sl) && (cfg.looseAt || sl!.sb[lead] >= 0.4 || Math.max(...sl!.sb) >= AT_ANY || sl!.raw >= secRaw * 0.6) ? sl! : null;
       };
       // 사람 맵처럼 '결'을 고른다: 반 마디(2박)마다 한 가지 박자 단위(2박·1박·반박·셋잇단·16분)를 정하고 그 단위의
       // 자리를 친다. 16분이 대부분 차 있으면 빈 자리도 채워 연타(스트림)로 — 예전엔 소리마다 따로 골라 반박·16분·셋잇단이

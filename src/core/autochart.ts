@@ -131,10 +131,10 @@ const PGU_ANCHORS: [number, number, number, number][] = [
  * 사람 맵 26개: 가장 흔한 간격 비율 중앙값 43%(26~76%), 같은 간격 연타 최장 중앙값 약 45타일.
  */
 function fillMinOf(g: number): number {
-  if (g <= 10) return 0.85;
-  if (g <= 20) return 0.85 - ((g - 10) / 10) * 0.1;
-  if (g <= 40) return 0.72 - ((g - 21) / 19) * 0.1;
-  return 0.62 - ((g - 41) / 19) * 0.04;
+  if (g <= 10) return 1;
+  if (g <= 20) return 1 - ((g - 10) / 10) * 0.1;
+  if (g <= 40) return 0.85 - ((g - 21) / 19) * 0.15;
+  return 0.7 - ((g - 41) / 19) * 0.1;
 }
 
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
@@ -149,7 +149,7 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g) },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
     maxSpin: Math.round(lerp(s0, s1)),
   };
 }
