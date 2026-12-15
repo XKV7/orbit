@@ -99,23 +99,29 @@ const EPS = 1e-6;
 /** 자동 채보에서 고를 PGU 단계 (사용자: P·G·U 각각 1·5·10·15·20) */
 export const PGU_STEPS = [1, 5, 10, 15, 20, 21, 25, 30, 35, 40, 41, 45, 50, 55, 60];
 
-/** PGU 기준점: [pgu, 한 박 목표 개수, 최소 간격(초), 공전 속도 상한] — 사이는 선형 보간 */
+/**
+ * PGU 기준점: [pgu, 초당 타일(곡 평균), 최소 간격(초), 공전 속도 상한].
+ * 초당 타일은 TUF(api.tuforums.com) 레벨 약 1000개(단계마다 약 40개)의 '타일 수 ÷ 곡 길이' 중앙값:
+ * P1 1.2·P5 3.7·P10 5.3·P15 8.2·P20 10.8·G5 12.5·G10 14.8·G15 15.4·G20 16.4·U5 20·U10 22.6·U14 24.9·U15 31.3.
+ * 예전엔 '한 박 개수'(U20 5개)로 정해 16분까지만 써서 U20이 초당 6.5타일 — P15 수준이었다 (사용자: QuomodocunquizE(U14~16, 초당 31) 곡으로
+ * U20을 만들었더니 P15쯤). 최소 간격은 0.55 ÷ 초당 타일 안팎 — 평균의 두 배 가까운 연타가 들어갈 수 있게.
+ */
 const PGU_ANCHORS: [number, number, number, number][] = [
-  [1, 0.6, 0.34, 220],
-  [5, 0.9, 0.26, 250],
-  [10, 1.2, 0.19, 300],
-  [15, 1.5, 0.15, 340],
-  [20, 1.8, 0.13, 420],
-  [21, 2.0, 0.12, 480],
-  [25, 2.3, 0.1, 520],
-  [30, 2.7, 0.09, 560],
-  [35, 3.0, 0.085, 600],
-  [40, 3.3, 0.075, 660],
-  [41, 3.5, 0.07, 700],
-  [45, 3.8, 0.065, 720],
-  [50, 4.2, 0.06, 760],
-  [55, 4.6, 0.055, 800],
-  [60, 5.0, 0.05, 840],
+  [1, 1.2, 0.34, 220],
+  [5, 3.6, 0.17, 250],
+  [10, 5.3, 0.11, 300],
+  [15, 8.0, 0.075, 360],
+  [20, 10.5, 0.06, 480],
+  [21, 11.0, 0.056, 640],
+  [25, 12.5, 0.05, 760],
+  [30, 14.5, 0.044, 960],
+  [35, 15.5, 0.04, 1040],
+  [40, 16.5, 0.037, 1100],
+  [41, 18.0, 0.034, 1140],
+  [45, 20.0, 0.031, 1160],
+  [50, 22.5, 0.028, 1200],
+  [55, 27.0, 0.024, 1220],
+  [60, 33.0, 0.02, 1240],
 ];
 
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
@@ -130,7 +136,7 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: lerp(n0, n1), div: g >= 18 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1) },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 30 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1) },
     maxSpin: Math.round(lerp(s0, s1)),
   };
 }
@@ -878,7 +884,10 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   // 칠 소리: 난이도별 밀도 목표 + 구간마다 레이어 따라가기 + 반복 마디는 같은 채보 (notepick.ts).
   // 촘촘한 난이도는 작은 소리까지 잡은 onset으로.
   const pc = pg?.pick ?? PICK_CFG[diff as Exclude<AutoDifficulty, 'full'>];
-  const pickOnsets = pc.npb >= 2.5 ? detectOnsets(samples, sampleRate, { sensitivity: 0.7, minGap: 0.04 }) : onsets;
+  const dense = pc.tps !== undefined ? pc.tps >= 7 : pc.npb >= 2.5;
+  // 아주 촘촘한 단계(초당 18타일 넘게)는 25ms 간격 소리까지
+  const fast = (pc.tps ?? 0) >= 18;
+  const pickOnsets = dense ? detectOnsets(samples, sampleRate, { sensitivity: fast ? 0.8 : 0.7, minGap: fast ? 0.025 : 0.04 }) : onsets;
   const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
   const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
   // 채움 후보: 격자 중 소리가 조금이라도 있는 곳 (세기 순 상위 절반)
@@ -898,22 +907,35 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     return min !== Infinity && min >= start * 0.55;
   };
   void sustain;
-  const res = levelFromHits(picked, bpm, first, {
-    // 구간 배율(1.5배 토끼·0.75배 달팽이로 길 모양을 꺾던 것)은 쓰지 않는다 — 속도 아이콘이 많아 읽기 어려웠다(사용자).
-    // 길 모양은 타일 각도(반박 90°·1박 180°·1.5박 270°)와 마법진으로 낸다.
-    maxBpm: pg?.maxSpin ?? MAX_SPIN_BPM[diff as Exclude<AutoDifficulty, 'full'>],
-    minBeats: cfg.minBeats,
-    minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
-    maxGapBeats: pg && opts.pgu! <= 5 ? 2 : 1.5,
-    style: STYLE_LEVEL[diff],
-    accent: (b) => onsetStrength(o, first + b * beat),
-    // 홀드는 넣지 않는다 — 긴 홀드는 제자리 공전(Pause)을 함께 넣어야 해서 '필요 없는 공전 구간'이 생겼다(사용자)
-    fill,
-    title: opts.title,
-    songFile: opts.songFile,
-    difficulty: cfg.diff,
-    previewStart: Math.max(0, (samples.length / sampleRate) * 0.3),
-  });
+  const build = (maxBpm: number) =>
+    levelFromHits(picked, bpm, first, {
+      // 구간 배율(1.5배 토끼·0.75배 달팽이로 길 모양을 꺾던 것)은 쓰지 않는다 — 속도 아이콘이 많아 읽기 어려웠다(사용자).
+      // 길 모양은 타일 각도(반박 90°·1박 180°·1.5박 270°)와 마법진으로 낸다.
+      maxBpm,
+      // PGU는 박 단위 최소 간격 대신 초 단위 최소 간격으로만 거른다 (바탕 난이도의 반박·16분 하한이 고른 소리를 버려 U20이 초당 10타일에 머물렀다)
+      minBeats: pg ? 1 / 9 : cfg.minBeats,
+      minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
+      maxGapBeats: pg && opts.pgu! <= 5 ? 2 : 1.5,
+      style: STYLE_LEVEL[diff],
+      accent: (b) => onsetStrength(o, first + b * beat),
+      // 홀드는 넣지 않는다 — 긴 홀드는 제자리 공전(Pause)을 함께 넣어야 해서 '필요 없는 공전 구간'이 생겼다(사용자)
+      fill,
+      title: opts.title,
+      songFile: opts.songFile,
+      difficulty: cfg.diff,
+      previewStart: Math.max(0, (samples.length / sampleRate) * 0.3),
+    });
+  const maxSpin = pg?.maxSpin ?? MAX_SPIN_BPM[diff as Exclude<AutoDifficulty, 'full'>];
+  let res = build(maxSpin);
+  // 촘촘한 PGU 단계: 공전 속도 상한 때문에 연타가 90°·45°로 말려 길이 많이 겹치면 상한을 올려(곧게 펴) 한 번 더 짜고 덜 겹치는 쪽
+  if (res && pg) {
+    const ov = (l: LevelData) => overlapsBesidesMultiHits(l.path, l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor));
+    const o1 = ov(res.level);
+    if (o1 > Math.max(4, res.level.path.length * 0.003)) {
+      const alt = build(Math.round(maxSpin * 1.4));
+      if (alt && ov(alt.level) < o1) res = alt;
+    }
+  }
   if (res && opts.effects !== false) res.level = withEffects(res.level, form, bpm, first, fxSeed(samples, bpm));
   if (res && opts.pgu) res.level.meta = { ...res.level.meta, pgu: Math.max(1, Math.min(60, Math.round(opts.pgu))) };
   return res;
