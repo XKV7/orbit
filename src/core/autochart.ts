@@ -907,7 +907,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     return min !== Infinity && min >= start * 0.55;
   };
   void sustain;
-  const build = (maxBpm: number) =>
+  const build = (maxBpm: number, maxGapBeats = pg && opts.pgu! <= 5 ? 2 : 1.5) =>
     levelFromHits(picked, bpm, first, {
       // 구간 배율(1.5배 토끼·0.75배 달팽이로 길 모양을 꺾던 것)은 쓰지 않는다 — 속도 아이콘이 많아 읽기 어려웠다(사용자).
       // 길 모양은 타일 각도(반박 90°·1박 180°·1.5박 270°)와 마법진으로 낸다.
@@ -915,7 +915,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       // PGU는 박 단위 최소 간격 대신 초 단위 최소 간격으로만 거른다 (바탕 난이도의 반박·16분 하한이 고른 소리를 버려 U20이 초당 10타일에 머물렀다)
       minBeats: pg ? 1 / 13 : cfg.minBeats,
       minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
-      maxGapBeats: pg && opts.pgu! <= 5 ? 2 : 1.5,
+      maxGapBeats,
       style: STYLE_LEVEL[diff],
       accent: (b) => onsetStrength(o, first + b * beat),
       // 홀드는 넣지 않는다 — 긴 홀드는 제자리 공전(Pause)을 함께 넣어야 해서 '필요 없는 공전 구간'이 생겼다(사용자)
@@ -930,10 +930,18 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   // 촘촘한 PGU 단계: 공전 속도 상한 때문에 연타가 90°·45°로 말려 길이 많이 겹치면 상한을 올려(곧게 펴) 한 번 더 짜고 덜 겹치는 쪽
   if (res && pg) {
     const ov = (l: LevelData) => overlapsBesidesMultiHits(l.path, l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor));
-    const o1 = ov(res.level);
-    if (o1 > Math.max(4, res.level.path.length * 0.003)) {
-      const alt = build(Math.round(maxSpin * 1.4));
-      if (alt && ov(alt.level) < o1) res = alt;
+    let o1 = ov(res.level);
+    const okOv = Math.max(4, res.level.path.length * 0.003);
+    // 상한을 올려(곧게 펴) 보고, 그래도 많으면 더 올리거나 낮춰(다른 각도로) 본다
+    // (P1·P5는 2박 빈칸이 머리핀(360°)이 돼 겹치기도 해서 1.5박까지만 비우는 것도)
+    for (const [k, gap] of [[1.4], [2], [0.75], [1, 1.5]] as [number, number?][]) {
+      if (o1 <= okOv) break;
+      const alt = build(Math.round(maxSpin * k), gap);
+      const o2 = alt ? ov(alt.level) : Infinity;
+      if (alt && o2 < o1) {
+        res = alt;
+        o1 = o2;
+      }
     }
   }
   if (res && opts.effects !== false) res.level = withEffects(res.level, form, bpm, first, fxSeed(samples, bpm));

@@ -82,4 +82,15 @@ describe('pickNotes (칠 소리 고르기)', () => {
       expect(a.some((y) => Math.abs(y - h) < 1e-6)).toBe(true);
     }
   });
+
+  it('초당 타일 목표(tps)에 맞춰 고른다', () => {
+    const s = song(32);
+    const dur = s.end - 1 - s.first;
+    for (const tps of [2, 4, 7]) {
+      const cfg: PickConfig = { npb: 1, tps, div: 4, triplets: false, minGapSec: 0.06 };
+      const r = pickNotes(s.onsets, s.bpm, s.first, s.form, s.end, cfg).length / dur;
+      expect(r).toBeGreaterThan(tps * 0.75);
+      expect(r).toBeLessThan(tps * 1.25);
+    }
+  });
 });
