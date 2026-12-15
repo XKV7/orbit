@@ -26,6 +26,8 @@ export interface PickConfig {
    * 문턱을 바꿔 몇 번(최대 7번) 다시 고른다. PGU 단계별 값은 TUF 레벨 약 1000개의 중앙값 (P10 5.3·P15 8.2·G10 14.8·U15 31/초).
    */
   tps?: number;
+  /** 초당 목표를 채우려고 빈 자리 채우기 문턱을 낮출 수 있는 하한 (없으면 FILL_MIN). 높은 단계일수록 낮게(연타 더) */
+  fillMin?: number;
   /** 셋잇단(1/3박)도 */
   triplets: boolean;
   /**
@@ -105,6 +107,21 @@ function snap(x: number, beatSec: number, cfg: PickConfig): { b: number; metric:
 /**
  * onsets(곡 시각)·템포·곡 구조 → 칠 박 위치(첫 박 기준, 오름차순).
  */
+/** 채우기 문턱을 낮출 수 있는 하한 (1 = 그대로) */
+export let FILL_MIN = 0.85;
+export function setFillMin(v: number): void {
+  FILL_MIN = v;
+}
+/** 같은 결(박자 단위)이 이 박 수보다 길게 이어지면 이어 가기를 어렵게 한다 (사람 맵: 같은 간격 연타 최장 중앙값 약 45타일) */
+export let STREAM_BEATS = 24;
+export function setStreamBeats(v: number): void {
+  STREAM_BEATS = v;
+}
+/** 반 마디 세기 순위 → 밀도 배율의 곡선 지수 (클수록 조용한 곳·센 곳 차이가 큼; 사람 맵 10초당 밀도 변동계수 중앙값 0.40) */
+export let RANK_POW = 1.6;
+export function setRankPow(v: number): void {
+  RANK_POW = v;
+}
 export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form: SongForm, songEnd: number, cfg: PickConfig): number[] {
   if (!cfg.tps) return pickOnce(onsets, bpm, first, form, songEnd, cfg, 1);
   // 초당 목표: 곡마다 잡히는 소리 수가 달라 한 박 목표만으로는 모자라거나 넘친다 → 고른 수를 보고 다시 (최대 7번)
@@ -126,8 +143,9 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
     if (rate >= want * 0.92 && rate <= want * 1.1) break;
     const k = want / Math.max(rate, 0.05);
     npb *= Math.max(0.6, Math.min(2.2, k));
-    // 모자라면 빈 자리도 더 채운다 (연타)
-    if (k > 1) fill = Math.max(0.12, fill / Math.min(1.8, k));
+    // 모자라도 빈 자리 채우기는 조금만 느슨하게 — 예전엔 문턱을 0.12까지 낮춰 소리 없는 자리까지 메워, U20이 곡 내내
+    // 같은 1/12박 일자 연타(간격 99%가 한 가지, 1152타일 직선)가 됐다(사용자). 곡에 소리가 없으면 목표보다 성겨도 된다.
+    if (k > 1) fill = Math.max(cfg.fillMin ?? FILL_MIN, fill / Math.min(1.8, k));
   }
   return best;
 }
@@ -247,6 +265,7 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
   const barStart = form.barPhase;
   const barKeys: { vec: number[]; picks: number[]; kind: SectionKind }[] = [];
   let prevL = 0;
+  let sameBeats = 0;
   let last = -Infinity;
   const light = cfg.triplets && cfg.tripletRate !== undefined;
   let tripHits = 0;
@@ -320,7 +339,8 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
       for (let h0 = 0; h0 < 4; h0 += 2) {
         // 반 마디 목표 개수: 세기 순위로 크게 (난이도 npb의 0.4배 ~ 1.2배/박), 구간 종류는 절반만 반영
         const pr = halfRank(Math.floor((b0 + h0 - form.barPhase) / 2));
-        const wantH = 2 * cfg.npb * (0.4 + 0.8 * pr) * (1 + (kf - 1) * 0.5);
+        // 조용한 곳은 성기게, 센 곳은 촘촘하게 (평균 배율은 약 0.8로 예전과 같게)
+        const wantH = 2 * cfg.npb * (0.25 + 1.45 * Math.pow(pr, RANK_POW)) * (1 + (kf - 1) * 0.5);
         const before = chosen.length;
         // 박마다 결을 고른다 (반 마디 안에서도 1박은 4분, 다음 박은 셋잇단처럼 바뀔 수 있게)
         const wantB = wantH / 2;
@@ -350,20 +370,23 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
               c !== 3 ||
               (pos.slice(1).every((r) => at(r)) && !at(u0 + 0.25) && !at(u0 + 0.75) && (!light || (!!at(u0) && !at(u0 + 0.5) && tripBudget())));
             // 바로 앞 박과 같은 결이면 조금 덜 차 있어도 이어 간다 (연타를 끊지 않게)
-            const thr = ((c >= 3 ? 0.45 : c === 2 ? 0.5 : 0.35) - (c === prevL ? 0.15 : 0)) * fill;
+            // 같은 결이 STREAM_BEATS박 넘게 이어졌으면 이어 가기 덤 대신 문턱을 올려, 곡에 빈틈이 있는 곳에서 끊기게
+            const longRun = c === prevL && sameBeats >= STREAM_BEATS;
+            const thr = ((c >= 3 ? 0.45 : c === 2 ? 0.5 : 0.35) + (longRun ? 0.2 : c === prevL ? -0.15 : 0)) * fill;
             if (tripOk && cv >= thr) {
               L = c;
               cov = cv;
               break;
             }
           }
+          sameBeats = L === prevL ? sameBeats + 1 : 0;
           prevL = L;
           const pos = posOf(L);
           nAll += pos.length;
           const fillOk = pos.length <= wantB * 1.3 + 1e-6;
           for (const r of pos) {
             // 연타·일정한 박은 빈 자리도 채운다 (사람 맵은 스트림을 끊지 않는다)
-            if ((at(r) || (fillOk && L >= 1 && cov >= (L >= 3 ? 0.6 : 0.7) * fill)) && canAdd(r, L >= 6)) chosen.push(r);
+            if ((at(r) || (fillOk && L >= 1 && sameBeats < STREAM_BEATS && cov >= (L >= 3 ? 0.6 : 0.7) * fill)) && canAdd(r, L >= 6)) chosen.push(r);
           }
         }
         const n = nAll;
