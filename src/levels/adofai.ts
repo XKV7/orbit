@@ -76,7 +76,8 @@ export function parseLenientJson(text: string): unknown {
       // 다음 의미 있는 글자가 } 또는 ] 이면 버린다
       let j = i + 1;
       while (j < s.length && /\s/.test(s[j])) j++;
-      if (s[j] !== '}' && s[j] !== ']') out.push(c);
+      // 쉼표가 겹치거나(`"a", ,` · `[],,` — Hello (BPM) 2023·锦织) 여는 괄호 바로 뒤면 버린다 (원작은 받아 준다)
+      if (s[j] !== '}' && s[j] !== ']' && last !== ',' && last !== '{' && last !== '[') out.push(c);
       else {
         gap = true;
         continue;

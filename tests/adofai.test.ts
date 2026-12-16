@@ -27,6 +27,11 @@ describe('.adofai 변환', () => {
     expect(parseLenientJson(t)).toEqual({ a: [{ x: 1 }, { x: 2 }], b: 1e-5, c: 'y', d: [1, 2, true] });
   });
 
+  it('느슨한 JSON: 겹친 쉼표 (Hello (BPM) 2023·锦织 — "requiredMods": [],, · "Disabled", ,)', () => {
+    const t = '{ "a": [],,\n "b": "x", ,\n "c": [1, , 2], "d": { , "e": 1 } }';
+    expect(parseLenientJson(t)).toEqual({ a: [], b: 'x', c: [1, 2], d: { e: 1 } });
+  });
+
   it('색: 알파 제거, 잘못된 값은 null', () => {
     expect(adofaiColor('DEBB7B')).toBe('#debb7b');
     expect(adofaiColor('#ff000080')).toBe('#ff0000');
