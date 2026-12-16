@@ -263,8 +263,8 @@ export function validateLevel(raw: unknown): ValidateResult {
     }
     const midspinFloors = new Set(actions.filter((a) => a.type === 'Midspin').map((a) => a.floor));
     for (const a of actions) {
-      if ((a.type === 'Hold' || a.type === 'Pause') && midspinFloors.has(a.floor))
-        errors.push(`floor ${a.floor}: Midspin 타일에는 ${a.type}을 함께 둘 수 없습니다.`);
+      // 홀드는 미드스핀 타일에도 둘 수 있다 (원작이 받아 준다 — #85, ofnr 3:18·'100% Judgement' 81번 타일). 제자리 공전은 안 됨
+      if (a.type === 'Pause' && midspinFloors.has(a.floor)) errors.push(`floor ${a.floor}: Midspin 타일에는 ${a.type}을 함께 둘 수 없습니다.`);
       if ((a.type === 'Hold' || a.type === 'Pause') && a.floor >= path.length)
         errors.push(`floor ${a.floor}: 도착 타일에는 ${a.type}을 둘 수 없습니다.`);
     }

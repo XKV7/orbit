@@ -42,19 +42,23 @@ export function setLaneBase(v: number): void {
 /** 보이는 회전(박)의 보기 좋음: ½~1박(90°~180°)이 좋고, 1박(곧게)은 연타에서 좋다 */
 function turnCost(x: number): number {
   if (x < 0.124) return 50; // 22.5° 미만 — 거의 되돌아감
-  if (x < 0.25 - 1e-9) return 6;
-  if (x < 0.5 - 1e-9) return 2.5;
-  // 곧은 타일(180°)은 방향을 바꿀 필요가 없어 트윌이 안 생긴다 — 90°는 띠를 따라가려면 거의 매 타일 트윌(번잡)
-  if (Math.abs(x - 1) < 1e-9) return -0.6;
-  if (Math.abs(x - 0.5) < 1e-9) return TURN90;
-  if (x < 1) return 0.4;
-  if (x <= 1.5 + 1e-9) return 0.8;
-  if (x <= 2 + 1e-9) return 8; // 360° 머리핀 — 고를 방향이 없어 지나온 길로 되돌아가 겹친다
-  return 6; // 일시 공전이 생김
+  if (x > 2 + 1e-9) return 6; // 일시 공전이 생김
+  // 사람 G·U맵(TUF 무지개 테두리 137개) 타일 모양: 곧게 27% · 90° 17% · 120° 7% · 60° 3% · 45° 3% · 135° 1%
+  // (30°·150°는 의사동타라 여기서 만들지 않는다) — 많이 쓰는 모양일수록 싸게
+  const near = (v: number) => Math.abs(x - v) < 1e-6;
+  if (near(1)) return -1;
+  if (near(0.5) || near(1.5)) return TURN90;
+  if (near(2 / 3) || near(4 / 3)) return 0.6;
+  if (near(1 / 3) || near(5 / 3)) return 1.4;
+  if (near(0.25) || near(1.75)) return 2.5;
+  if (near(0.75) || near(1.25)) return 3;
+  if (near(2)) return 8; // 360° 머리핀 — 고를 방향이 없어 지나온 길로 되돌아가 겹친다
+  if (x < 0.25) return 6;
+  return 1.8;
 }
 /** 90° 타일 비용 · 트윌 비용 (시험용으로 바꿀 수 있게) */
-export let TURN90 = 0.8;
-export let TWIRL_COST = 1.0;
+export let TURN90 = 0.3;
+export let TWIRL_COST = 3.5;
 /** 띠 반쪽 너비(칸) */
 export let BAND = 3;
 /** 바로 앞 타일에서도 트윌했으면 덧붙는 비용 (매 타일 트윌 = 계단 — 번잡하다. 사람 맵은 두세 타일마다 접는 ㄹ자) */
@@ -65,6 +69,10 @@ export const PSEUDO_SEC = 0.045;
 export let LOOK = 16;
 /** 띠에서 뒤로 물러나는 칸당 비용 */
 export let BACK = 4;
+/** ×3·×1.5 배율도 쓸지 — 쓰면 16분 연타가 135°로 바뀌어 사람 맵(135° 약 1%)과 달랐다 */
+export let TRIP_MULTS = false;
+/** 가시 박힌 곧은 줄(센 소리 뒤 2박 = 30° + 330°)의 비용 — 곧은 줄(−1)과 비슷하게 */
+export let THORN = -0.8;
 /** 지나온 타일 1칸 안에 붙을 때 타일당 비용 */
 export let NEAR = 1;
 /** 의사동타 뒤 남는 회전 하한 (박) */
@@ -73,9 +81,10 @@ export let PSEUDO_REST = 0.8;
 export let HARD_BPM = 2800;
 /** 상한을 넘는 배율에서 곧지 않은 타일 하나의 비용 */
 export let OVER_CAP = 5;
-export function setLaneTune(t: { turn90?: number; twirl?: number; band?: number; stair?: number; hard?: number; look?: number; back?: number; near?: number; rest?: number }): void {
+export function setLaneTune(t: { turn90?: number; twirl?: number; band?: number; stair?: number; hard?: number; look?: number; back?: number; near?: number; rest?: number; trip?: boolean }): void {
   if (t.stair !== undefined) STAIR = t.stair;
   if (t.look !== undefined) LOOK = t.look;
+  if (t.trip !== undefined) TRIP_MULTS = t.trip;
   if (t.rest !== undefined) PSEUDO_REST = t.rest;
   if (t.near !== undefined) NEAR = t.near;
   if (t.back !== undefined) BACK = t.back;
@@ -104,12 +113,21 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   // 상한을 넘는 배율에서는 곧지 않은 타일마다 비용을 크게.
   const hardM = Math.max(maxM, HARD_BPM / opts.bpm);
   // 셋잇단 구간은 ×3·×1.5로 곧게 (사람 U맵 — 120° 육각형으로 말리면 낙서처럼 꼬였다)
-  const cands = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16].filter((m) => m <= hardM + 1e-9);
+  const cands = (TRIP_MULTS ? [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16] : [0.25, 0.5, 1, 2, 4, 8, 16]).filter((m) => m <= hardM + 1e-9);
   const mults: number[] = new Array(n).fill(1);
   // 동적 계획: 프레이즈 i에서 배율 j까지의 최소 비용
   const P = phrases.length;
   const cost: number[][] = [];
   const back: number[][] = [];
+  // 의사동타가 들어갈 센 소리 (칠 소리 중 세기 상위) — 그 뒤 2박(360°) 간격은 30° 가시 + 330°로 곧게 이어진다
+  const strong = new Set<number>();
+  if (opts.pseudo && opts.pseudo.rate > 0) {
+    const accs = [...opts.pseudo.acc].sort((x, y) => x - y);
+    const thr = accs[Math.max(0, Math.floor(accs.length * (1 - Math.min(0.95, opts.pseudo.rate * 1.3))))] ?? Infinity;
+    opts.pseudo.acc.forEach((v, i) => {
+      if (v >= thr) strong.add(i);
+    });
+  }
   const phraseCost = (i: number, m: number) => {
     const [a, b] = phrases[i];
     let c = 0;
@@ -118,6 +136,11 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
       const g = gaps[k];
       if (g <= 1e-9) continue;
       const x = g * m;
+      // 사람 U맵의 '가시 박힌 곧은 줄': 센 소리 뒤 2박(360°)은 30° 가시 + 330°로 줄이 곧게 이어진다
+      if (Math.abs(x - 2) < 1e-9 && strong.has(k - 1)) {
+        c += THORN;
+        continue;
+      }
       c += turnCost(x);
       // 360° 머리핀 옆의 곧은 타일은 지나온 타일 위로 되돌아간다
       if (Math.abs(x - 2) < 1e-9 && ((k > a && Math.abs(gaps[k - 1] * m - 1) < 1e-9) || (k + 1 < b && Math.abs(gaps[k + 1] * m - 1) < 1e-9))) c += 15;
@@ -193,11 +216,14 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   const ps = new Map<number, number>();
   if (opts.pseudo && opts.pseudo.rate > 0) {
     const want = Math.round(n * opts.pseudo.rate);
-    const order = [...Array(n).keys()].sort((a, b) => (opts.pseudo!.acc[b] ?? 0) - (opts.pseudo!.acc[a] ?? 0));
+    const acc = opts.pseudo.acc;
+    const thorn = (k: number) => k + 1 < n && Math.abs(gaps[k + 1] * mults[k + 1] - 2) < 1e-9;
+    // 가시 자리(2박 간격 앞 센 소리)가 먼저, 그다음 세기 순
+    const order = [...Array(n).keys()].sort((a, b) => Number(thorn(b) && strong.has(b)) - Number(thorn(a) && strong.has(a)) || (acc[b] ?? 0) - (acc[a] ?? 0));
     for (const k of order) {
-      if (ps.size >= want) break;
+      if (ps.size >= want && !(thorn(k) && strong.has(k))) break;
       if (banned.has(k) || k + 1 >= n || gaps[k] <= 1e-9 || gaps[k + 1] <= 1e-9) continue;
-      if (ps.has(k - 1) || ps.has(k + 1) || ps.has(k - 2) || ps.has(k + 2)) continue;
+      if (ps.has(k - 1) || ps.has(k + 1)) continue;
       const m = mults[k + 1];
       const V = opts.bpm * m;
       const t = 10 / V <= PSEUDO_SEC ? 1 / 6 : 5 / V <= PSEUDO_SEC ? 1 / 12 : 0;

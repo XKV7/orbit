@@ -141,6 +141,8 @@ function fillMinOf(g: number): number {
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
 /** 이 초당 타일 목표부터 25ms 간격 소리까지 잡는다 (G5쯤부터 — 40ms면 G10~U4가 초당 10.7타일로 같았다) */
 export let FAST_TPS = 12.5;
+/** 12연음 격자는 이 단계부터 — 사람 U맵(TUF)은 120°·60° 타일이 7%·3%뿐이라 U5부터 쓰면 셋잇단이 너무 많았다 */
+export let DIV12_FROM = 53;
 export function setFastTps(v: number): void {
   FAST_TPS = v;
 }
@@ -156,7 +158,7 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1) / (1 + pseudoOf(g)), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= DIV12_FROM ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
     maxSpin: Math.round(lerp(s0, s1)),
     pseudo: pseudoOf(g),
   };
@@ -167,9 +169,13 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
  * P는 없음, G1 4% → G20 12%, U1 14% → U20 28%. 초당 타일 목표는 의사동타를 넣은 뒤 기준이라 고를 소리는 그만큼 적게.
  */
 function pseudoOf(g: number): number {
-  if (g <= 20) return 0;
-  if (g <= 40) return 0.04 + ((g - 21) / 19) * 0.08;
-  return 0.14 + ((g - 41) / 19) * 0.14;
+  // 사람 맵(TUF 무지개 테두리 137개)의 45ms 안 간격 비율: P11-15 4% · P16-20 28% · G 34~52% · U1-8 49~55% · U9-16 70~73%
+  // (의사동타 한 쌍 = 45ms 안 간격 하나 → 칠 소리 중 이 비율만큼 쌍으로)
+  if (g <= 15) return 0;
+  if (g <= 20) return 0.05 + ((g - 16) / 4) * 0.15;
+  if (g <= 40) return 0.25 + ((g - 21) / 19) * 0.15;
+  if (g <= 48) return 0.45 + ((g - 41) / 7) * 0.1;
+  return Math.min(0.7, 0.55 + ((g - 48) / 8) * 0.15);
 }
 
 
@@ -918,7 +924,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   const dense = pc.tps !== undefined ? pc.tps >= 7 : pc.npb >= 2.5;
   // 촘촘한 단계는 25ms 간격 소리까지
   // (의사동타를 넣기 전 목표로 판단 — 나눈 목표로 보면 U5가 문턱 아래로 떨어져 G10보다 성겼다)
-  const fast = (pc.tps ?? 0) * (1 + (pg?.pseudo ?? 0)) >= FAST_TPS;
+  const fast = (pc.tps ?? 0) >= FAST_TPS;
   const pickOnsets = dense ? detectOnsets(samples, sampleRate, { sensitivity: fast ? 0.8 : 0.7, minGap: fast ? 0.025 : 0.04 }) : onsets;
   const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
   const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
@@ -969,7 +975,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       return overlapsBesidesMultiHits(l.path, [...l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor), ...spikes]);
     };
     let o1 = ov(res.level);
-    const okOv = Math.max(4, res.level.path.length * 0.003);
+    const okOv = Math.max(4, res.level.path.length * (pg.pseudo ? 0.1 : 0.003));
     // 상한을 올려(곧게 펴) 보고, 그래도 많으면 더 올리거나 낮춰(다른 각도로) 본다
     // (P1·P5는 2박 빈칸이 머리핀(360°)이 돼 겹치기도 해서 1.5박까지만 비우는 것도)
     // U는 상한이 높아(사람 국사무쌍 1360~2720) 너무 빨리 도는 꺾임이 겹치기도 한다 → 절반까지 낮춰도 본다
@@ -1129,7 +1135,10 @@ export function levelFromHits(
       if (!lp || cand.overlaps! < lp.overlaps!) lp = cand;
     }
     const ovSt = st.overlaps ?? countOverlaps(st.path);
-    if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * 0.003)))) st = lp;
+    // G·U(의사동타가 있는 단계)는 사람 맵도 지나온 길을 가로지르는 곳이 꽤 있다(TUF 무지개 테두리 맵: 3칸 넘게 떨어진 타일이 겹치는 곳
+    // 100타일당 7~16) → 타일의 10%까지는 띠 길을 쓴다. P는 예전처럼 거의 안 겹치게.
+    const slack = opts.pseudoRate ? 0.1 : 0.003;
+    if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * slack)))) st = lp;
   }
 
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
