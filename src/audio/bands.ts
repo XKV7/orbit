@@ -1,0 +1,52 @@
+import { BANDS, BAND_RATE, onsetsOf, peaksOf, robustMax, type BandDef } from '../core/bands';
+
+/**
+ * 대역 필터 잇기: input → (고역 통과 ×2) → (저역 통과 ×2) → 돌려준 노드.
+ * 두 번씩 거쳐 경계 밖 소리를 더 깎는다 (한 번이면 옆 대역 소리가 많이 샌다).
+ */
+export function bandChain(ctx: BaseAudioContext, input: AudioNode, b: BandDef): AudioNode {
+  let node = input;
+  const add = (type: BiquadFilterType, f: number) => {
+    const q = ctx.createBiquadFilter();
+    q.type = type;
+    q.frequency.value = f;
+    q.Q.value = 0.707;
+    node.connect(q);
+    node = q;
+  };
+  if (b.lo > 0) {
+    add('highpass', b.lo);
+    add('highpass', b.lo);
+  }
+  if (b.hi > 0) {
+    add('lowpass', b.hi);
+    add('lowpass', b.hi);
+  }
+  return node;
+}
+
+export interface BandData {
+  /** 대역마다 피크 (초당 BAND_RATE개) */
+  peaks: Float32Array[];
+  /** 대역마다 줄 높이 기준 */
+  scale: number[];
+  /** 대역마다 소리 시작점 (초) */
+  onsets: number[][];
+}
+
+/** 음원을 대역별로 나눠 피크·시작점을 구한다 (OfflineAudioContext, 대역마다 한 번 — 메모리를 적게). */
+export async function analyzeBands(buf: AudioBuffer): Promise<BandData> {
+  const sr = 22050;
+  const len = Math.max(1, Math.ceil(buf.duration * sr));
+  const peaks: Float32Array[] = [];
+  for (const b of BANDS) {
+    const off = new OfflineAudioContext(1, len, sr);
+    const src = off.createBufferSource();
+    src.buffer = buf;
+    bandChain(off, src, b).connect(off.destination);
+    src.start();
+    const out = await off.startRendering();
+    peaks.push(peaksOf(out.getChannelData(0), sr, BAND_RATE));
+  }
+  return { peaks, scale: peaks.map((p) => robustMax(p)), onsets: peaks.map((p) => onsetsOf(p, BAND_RATE)) };
+}
