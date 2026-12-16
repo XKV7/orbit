@@ -109,20 +109,36 @@ export class Sfx {
 
   /** 미리 만들어 둔 타격음 (묶음별 소리 파형) — 칠 때마다 발진기·필터를 새로 만들지 않는다 (빠른 맵에서 초당 수십 번) */
   private readonly rendered = new Map<string, AudioBuffer | 'pending'>();
-  private prerender(grp: string): void {
-    if (this.rendered.has(grp) || typeof OfflineAudioContext === 'undefined') return;
+  private readonly rendering = new Map<string, Promise<void>>();
+  private prerender(grp: string): Promise<void> {
+    const p = this.rendering.get(grp);
+    if (p) return p;
+    if (this.rendered.has(grp) || typeof OfflineAudioContext === 'undefined') return Promise.resolve();
     this.rendered.set(grp, 'pending');
+    let done: Promise<void>;
     try {
       const sr = this.eng.ctx.sampleRate;
       const off = new OfflineAudioContext(1, Math.ceil(sr * 0.4), sr);
       this.synth(off, 0, grp, off.destination);
-      off.startRendering().then(
-        (b) => this.rendered.set(grp, b),
-        () => this.rendered.delete(grp),
+      done = off.startRendering().then(
+        (b) => void this.rendered.set(grp, b),
+        () => void this.rendered.delete(grp),
       );
     } catch {
       this.rendered.delete(grp);
+      done = Promise.resolve();
     }
+    this.rendering.set(grp, done);
+    return done;
+  }
+
+  /**
+   * 그 타격음을 파형으로 만들어 둘 때까지 기다린다 (최대 1초).
+   * 미리 듣기처럼 한꺼번에 여러 개를 예약하기 전에 부른다 — 파형이 없으면 칠 때마다 발진기·필터 노드 7개쯤을 새로 만들어,
+   * 처음 듣기에서 수천 개 노드가 한꺼번에 생겨 소리가 깨졌다(사용자).
+   */
+  async ready(kind: string | null = null): Promise<void> {
+    await Promise.race([this.prerender(this.group(kind)), new Promise<void>((r) => setTimeout(r, 1000))]);
   }
 
   /**
@@ -149,7 +165,7 @@ export class Sfx {
       src.start(Math.max(t, ctx.currentTime));
       return;
     }
-    this.prerender(grp);
+    void this.prerender(grp);
     this.synth(ctx, t, grp, dest);
   }
 
