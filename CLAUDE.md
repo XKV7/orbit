@@ -16,6 +16,17 @@
    - 아티팩트: 지금 아티팩트는 이전 계정 소유라 갱신할 수 없다 → `node scripts/single-file.mjs`로 빌드해 **새 비공개 아티팩트**를 만들고 링크를 사용자에게 알린다.
    - Firebase 배포는 저장소 secret으로 돌아가므로 계정과 상관없이 `main` 머지만 하면 된다.
 6. 원작 레벨 파일·녹화는 저장소에 없다 (저작권). 필요하면 사용자에게 받아 저장소 밖 임시 폴더에 둔다.
+7. **진행 중인 일은 `progress.md`** (저장소 루트)에 있다 — 지금 무엇을 하다 멈췄는지, 측정 숫자, 다음 단계. 먼저 읽고, 일할 때마다 갱신한다.
+
+### 다른 계정·새 컨테이너에서 이어받을 때 필요한 것 (계속 갱신)
+- **GitHub 접근**: `command -v gh`로 `gh`가 있는지 본다. 있으면 `gh api repos/XKV7/orbit/...`(REST)로 PR 만들기·머지·Actions 조회 (`gh pr` 같은 GraphQL 명령은 안 됨). 저장소 이름이 `XKV7/tester` → `XKV7/orbit`으로 바뀌었다 — git remote는 옛 이름이어도 푸시된다(‘This repository moved’ 안내만 뜸). `gh api`가 거절되면 `add_repo`(owner `XKV7`, repo `orbit`, access `push`)로 세션에 붙인다. 그래도 안 되면 사용자에게 claude.ai에서 GitHub 연결·Claude 앱 설치로 `XKV7/orbit` 허용을 부탁한다.
+- **작업 브랜치**: 세션이 정해 준 이름(지금까지 `claude/sleepy-einstein-ic3c3h`). 스쿼시 머지 뒤엔 `main`에서 다시 만들고, 원격과 갈라지면 `git merge -s ours`로 합쳐 푸시(강제 푸시 금지). **새 작업 전 반드시 `main`에서 브랜치를 다시 만들 것** — 안 그러면 PR이 충돌난다(#165).
+- **배포**: `main` 머지 → Actions 'Deploy to Firebase' 자동(계정 무관, secret `FIREBASE_SERVICE_ACCOUNT`). 확인: `gh api "repos/XKV7/orbit/actions/runs?branch=main&per_page=3" --jq '.workflow_runs[]|[.head_sha[0:7],.name,.status,.conclusion]|@tsv'`.
+- **아티팩트**: 이전 계정 것(SSNFTGqx9upn62ionWgQNG)은 그 계정에서만 갱신. 다른 계정이면 `node scripts/single-file.mjs <폴더>` → 새 비공개 아티팩트 → 링크를 사용자와 이 문서 1절에 적기.
+- **사람 맵·음원 자료 (자동 채보 평가용)**: 저장소에 없다(저작권). 사용자 구글 드라이브 폴더 'adofai maps'(9절)에서 10MB 이하 zip만 받을 수 있다. 받은 뒤: 각 zip을 `$ORBIT_DATA/hm/x/m<번호>/`에 풀고, 음원을 `ffmpeg -i <음원> -ac 1 -ar 22050 -f f32le $ORBIT_DATA/hm/pcm/m<번호>.f32`로 변환. 큰 U급 맵(QuomodocunquizE·Phantigma·국사무쌍·Hello 2025)은 사용자에게 채팅으로 받아 `$ORBIT_DATA/umaps/<이름>/`·`$ORBIT_DATA/userq/`에 둔다. **컨테이너가 바뀌면 이 자료는 사라진다**(스크래치패드도) — 다시 받아야 한다.
+- **평가 도구**: `scripts/eval/` (사용법은 `progress.md`). `ORBIT_DATA=<자료 폴더> npx vitest run -c scripts/eval/vitest.config.ts dens` 처럼 돌린다. 평소 `npx vitest run`에는 안 들어간다.
+- **긴 측정은 백그라운드로** 돌리고 결과 파일을 본다 (곡 26개 × 단계 13개면 30분 넘음). 컨테이너가 재시작되면 돌던 측정은 죽는다 — 결과 파일로 어디까지 됐는지 확인.
+- **사용자 설정**: 머지·배포 상시 허락, 답은 한국어로 짧게, 원작과 대조한 근거를 넣기(10절).
 
 ## 1. 프로젝트
 
