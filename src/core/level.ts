@@ -30,10 +30,20 @@ export const FILTER_NAMES = [
   'ContrastAdj',
   // 선명하게 (원작 Sharpen) · 만화 집중선 번쩍임 (원작 Manga_FlashWhite) · 출렁이는 기운 (원작 Aura) · 플라스마 (원작 Plasma)
   'SharpenX', 'MangaFlash', 'Aura', 'AuraSpeed', 'AuraTint', 'Plasma',
+  // 원작 옛 필터: 물방울·검은 육각형·점묘·꽃잎
+  'WaterDrop', 'HexagonBlack', 'SuperDot', 'Petals', 'PetalsInstant',
+  // 채도 배율(1 = 그대로)·색상 돌리기(바퀴)·채널 바꾸기(1~5)·채널 더하기(1 = 그대로, 값 − 1을 더함)
+  'SatAdj', 'HueShift', 'ChanSwap', 'OffR', 'OffG', 'OffB',
+  // 소용돌이(라디안, TwistNeg면 반대)·화면 돌리기(라디안)·거울·뒤집기·여러 화면·물방울
+  'Twist', 'TwistNeg', 'TwistX', 'TwistY', 'TwistSize', 'Rotate', 'RotX', 'RotY', 'Mirror', 'Flip', 'Screens', 'Drops', 'DropSpeed',
+  // 윤곽선(어둡게)·윤곽만·그라데이션 색(종류 0 불꽃·1 열화상·2 네온·3 전기·4 무지개·5 테크·6 안시)
+  'Edge', 'EdgeOnly', 'Gradient', 'GradKind',
+  // 육각형 테두리(크기 px·색 0~1)·점묘·집중선 색
+  'Hex', 'HexSize', 'HexR', 'HexG', 'HexB', 'Dots', 'MangaR', 'MangaG', 'MangaB',
 ];
 
 /** 꺼졌을 때 값이 0이 아니라 1인 필터 (배율) */
-export const FILTER_NEUTRAL_ONE = new Set(['Brightness', 'ChanR', 'ChanG', 'ChanB', 'ContrastAdj']);
+export const FILTER_NEUTRAL_ONE = new Set(['Brightness', 'ChanR', 'ChanG', 'ChanB', 'ContrastAdj', 'SatAdj', 'OffR', 'OffG', 'OffB', 'MangaR', 'MangaG', 'MangaB']);
 
 
 export const ACTION_TYPES: ActionType[] = [

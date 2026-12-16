@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (296개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (298개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -63,7 +63,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 296개 통과)
+npx vitest run         # 테스트 (현재 298개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -143,6 +143,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 
 - KeyLimiter → `KeyLimit` (게임 규칙): 그 타일부터 처음 누른 limit개 키만 인정(터치·마우스는 한 키). exceedBehaviour Ignore = 무시, Kill 계열 = 실패('맵 키 제한'), 이벤트 = targetTag 조건 연출 실행(runEventBehaviour Once면 한 번). enabled false·limit 0 = 끄기. QuomodocunquizE는 16개·무시.
 - 확장 필터 추가 (QuomodocunquizE): TV_WideScreenHV(위아래+좌우), Film_Grain(Value/10000), TV_LED·TV_ARCADE(_2)·TV_80·Blizzard(Fade), Noise_TV/_2/_3(Fade — Fade 1은 거의 안 보임), Blur_BlurHole(AlphaBlur %), Distortion_ShockWave(새 셰이더 `Shock`: 위치에서 둥근 굴절 고리가 계속 퍼짐), FX_Plasma, Vision_Drost(세기 0 = 없음). 레거시 SetFilter LightWater → Waves, OilPaint → Posterize.
+- **#171 원작 맵 169개에 나온 필터 전부** (사용자 TUF·드라이브 맵 대상 검사 — 남은 것 SetInputEvent(필터 아님)뿐): 옛 필터 WaterDrop(음수 세기도 크기로)·HexagonBlack·SuperDot·PetalsInstant, 확장 필터 63종 → 새 셰이더 효과(소용돌이 `Twist`, 화면 돌리기 `Rotate`, 거울·뒤집기·여러 화면, 물방울 `Drops`, 윤곽선 `Edge`/`EdgeOnly`, 그라데이션 색 7종 `Gradient`+`GradKind`, 육각형 테두리 `Hex`·점묘 `Dots`, 집중선 색) + 색 행렬(채도 `SatAdj`·색상 `HueShift`·채널 바꾸기 `ChanSwap`·채널 더하기 `OffR/G/B` = 1 + 값) + 기존 효과 조합(흐림·물결·어안·빛 번짐 등). 원작 녹화 대조는 못 함 — 대부분 느낌만 비슷한 근사. 같이 고친 것: 확장 필터 하나가 ORBIT 필터 여럿으로 바뀔 때 '다른 필터 끄기'(disableOthers)가 매 필터에 붙어 서로를 지웠다 → 첫 필터에만.
 
 ### 장식·화면 (`src/render/`)
 - 입자에 그림을 정했는데 그 그림이 없으면(.adofai만 불러옴·불러오는 중) 입자를 내지 않는다 — 흰 사각형으로 대신 그리면 화면이 하얗게 덮였다 (QuomodocunquizE).
@@ -182,6 +183,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #171 **안 되던 원작 필터 전부 추가** (사용자: '안되는 필터들 다 확인하고 추가해서 배포까지'): 받은 원작 맵 169개(TUF 137·드라이브 등)를 변환해 '뺀 필터' 경고를 모음 — 옛 필터 4종(WaterDrop 13맵·HexagonBlack 12·SuperDot 7·PetalsInstant 3)·확장 필터 63종(Color_BrightContrastSaturation 14맵·AAA_SuperComputer 10·Dream2 7·Dithering2x2 6…). 왜곡 셰이더에 효과 7개(`F_MIRROR`·`F_ROT`·`F_TWIST`·`F_DROPS`·`F_EDGE`·`F_GRAD`·`F_HEX`, 쓰는 것만 컴파일), 색 행렬에 채도·색상·채널 바꾸기·더하기, 꽃잎 날씨. 나머지는 기존 효과로 근사(5절). 검사 결과 남은 것: SetInputEvent(입력 이벤트, 필터 아님). 테스트 2개(`tests/filters-more.test.ts`: 63종 모두 변환·이름·세기 범위, 값 변환). 브라우저: 필터 16묶음 시험 레벨 스크린샷 — 셰이더 오류 없음. `scripts/shot.mjs`에 콘솔 오류 출력·`SHOT_FX=1`(그 시각 필터 상태).
 - #169 **자동 채보를 TUF 사람 맵 수치로 + 미드스핀 홀드 불러오기** (사용자: 'ㅇㅇ 그 수치 목표로 고쳐서 배포까지' + 에디터 캡처 '100% Judgement (full effect).adofai: floor 81: Midspin 타일에는 Hold을 함께 둘 수 없습니다'). ① `validateLevel`이 미드스핀 타일의 홀드를 막던 것을 풂(변환기·차트는 #85부터 처리 — 검사만 남아 있었다), 테스트 1개 ② 의사동타 비율을 사람 맵 45ms 안 간격 비율로(`pseudoOf`: P16~20 5→20%, G 25→40%, U1~8 45→55%, U9+ 55→70%), 고를 소리 목표를 의사동타만큼 나누지 않음(고르기가 원래 목표에 못 미쳐서) ③ **가시 박힌 곧은 줄**: 센 소리 뒤 2박(360°) 간격은 30° 가시 + 330°로 줄이 그대로 이어짐(`THORN`, 사람 Phantigma U9의 모양) — 배율 고르기에서 싸게, 의사동타 고를 때 먼저, 이웃 금지는 바로 옆만 ④ 띠 길 타일 각도 비용을 사람 분포(곧게 27%·90° 17%·120° 7%·60° 3%·45° 3%·135° 1%)대로 `turnCost`, ×3·×1.5 배율 뺌(`TRIP_MULTS` — 16분이 135°가 됐다), 트윌 비용 3.5, 12연음 격자는 U13부터(`DIV12_FROM`) ⑤ G·U는 겹침이 예전 길 + 타일 10%까지면 띠 길(사람 맵도 100타일당 7~16 겹침), 공전 상한 다시 짜기 문턱도 같게. 8곡 결과(#166 → 이번, 초당 타일 중앙값): G10 10.5→13.3·U5 12.2→13.8·U20 15.0→16.8, U20 속도 변경 100타일당 14.9→3~5(사람 3.6). Phantigma U10 같은 곡 비교: 사람 U9 28.6타일/초·각도 180·30·90·150·트윌 17 / 예전 13·180·45 / 이번 23·180·30·150·90·트윌 33. 한계: U 밀도는 아직 사람(U9-16 약 25)보다 낮음, 트윌 많음(30~40, 사람 22~25), 겹침은 늘어 사람 맵 범위(곡당 15~270).
 - #168 **쉼표가 겹친 .adofai도 읽기** (사용자 추천으로 TUF 맵 137개를 받아 보다 발견): `"requiredMods": [],,` · `"Disabled", ,` 처럼 쉼표가 두 번 겹친 파일을 원작은 읽는데 `parseLenientJson`이 거부 → Hello (BPM) 2023(U11)·비밀 인형극 II·锦织·Eviternity가 안 열렸다. 앞 글자가 쉼표·여는 괄호면 쉼표를 버림. 137개 모두 변환됨. 테스트 1개.
 - #167 **띠 따라 길 짜기 + 의사동타 + U 공전 상한** (사용자: '모양 단위로 짜기, 곡 싱크, 맵 번잡X', 'G·U 밀도를 사람 맵만큼', '국사무쌍 최대 BPM → 상한 올려'). ① `src/core/laneplan.ts` `lanePlan`: 사람 U맵처럼 길이 한 방향 띠(±3칸, 8마디마다 ±35°) 안에서 흐르게 — 2마디마다 속도 배율을 동적 계획(×2·×½ 계열 + 셋잇단 ×3·×1.5), 곧은 줄은 공전 상한 넘어도 됨(`HARD_BPM` 2800), 타일마다 트윌을 띠·계단(`STAIR`)·지나온 타일 1칸 안(`NEAR`)·고를 수 있는 타일 16개 앞까지 막힘(`LOOK`)으로 고름, 360° 머리핀 피함. PGU면 예전 길과 둘 다 짜서 띠 길이 많이 겹치지 않을 때만(`PATTERN_MODE` 'auto'). ② **의사동타**(G·U, `pseudoOf`: G1 4%→G20 12%, U1 14%→U20 28%): 센 소리 뒤 45ms 안 15°·30° 가시 타일, 다음 간격에서 그만큼 빼 곡 시각 그대로, 곧은 줄 위에만(30°+150°), 겹친 곳 근처는 빼고 다시 짬. 근거: 사람 맵 29개 각도 — U급(초당 20타일 넘게) 30° 모양 16~39%(국사무쌍 39%), P급은 90°·곧은 줄 70~90% ③ U 공전 상한 U1 1300·U5 1400·U10 1800·U15 2200·U20 2720 BPM(국사무쌍 실제 공전 중앙값 1360·상위 1% 2720), 많이 겹치면 절반까지 낮춰 다시 짬 ④ 25ms 간격 소리 잡기를 목표 12.5타일/초(G5쯤)부터 — 예전엔 G10~U4가 초당 10.7로 같았다. 8곡 비교(#166 → 이번, 겹침 합): G10 189→77, U5 271→77, U20 291→167, 초당 타일 중앙값 G10 10.5→12.5·U5 12.2→13.7·U20 15.0→15.4. 한계: U20은 띠 길이 겹쳐 대부분 예전 길이 골라져 의사동타가 거의 안 들어감(쿼모도 U20 18타일/초, 사람 30), m3 G10 겹침 0→44. 평가 도구를 `scripts/eval/`로(사용법 progress.md), 진행 상황 문서 `progress.md` 새로.

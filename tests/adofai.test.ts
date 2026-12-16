@@ -347,14 +347,14 @@ describe('극단적인 BPM (Hello (BPM) 류)', () => {
         { floor: 1, eventType: 'SetFilterAdvanced', filter: 'CameraFilterPack_TV_WideScreenHorizontal', enabled: true, duration: 0, filterProperties: '"filter_Size": 72, "filter_Smooth": 1' },
         { floor: 1, eventType: 'SetFilterAdvanced', filter: 'CameraFilterPack_Colors_Brightness', enabled: true, duration: 2, filterProperties: '"filter__Brightness": 80' },
         { floor: 2, eventType: 'SetFilterAdvanced', filter: 'CameraFilterPack_Glow_Glow_Color', enabled: true, filterProperties: '"filter_Threshold": 25, "filter_Intensity": 50, "filter_GlowColor": "ff3600"' },
-        { floor: 2, eventType: 'SetFilterAdvanced', filter: 'CameraFilterPack_AAA_SuperHexagon', enabled: true, filterProperties: '' },
+        { floor: 2, eventType: 'SetFilterAdvanced', filter: 'CameraFilterPack_Imaginary_Unknown', enabled: true, filterProperties: '' },
       ],
     });
     const f = r.level.actions.filter((a) => a.type === 'Filter');
     expect(f.find((a) => a.type === 'Filter' && a.filter === 'LetterboxH')).toMatchObject({ enabled: true, intensity: expect.closeTo(0.28, 5) });
     expect(f.find((a) => a.type === 'Filter' && a.filter === 'Brightness')).toMatchObject({ intensity: 0.8, duration: 2 });
     expect(r.level.actions.find((a) => a.type === 'Bloom')).toMatchObject({ enabled: true, threshold: 0.25, color: '#ff3600' });
-    expect(r.warnings.join()).toContain('SuperHexagon');
+    expect(r.warnings.join()).toContain('Imaginary_Unknown');
   });
   it('입자·도형·글자 바꾸기·행성·화면·소리 이벤트', () => {
     const r = level({

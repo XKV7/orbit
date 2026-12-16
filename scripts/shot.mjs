@@ -14,11 +14,13 @@ const b = await chromium.launch({ args: CHROME_ARGS });
 for (const t of times.map(Number)) {
   const p = await b.newPage({ viewport: { width: 960, height: 540 } });
   p.on('pageerror', (e) => console.log('페이지 오류', String(e).slice(0, 300)));
+  p.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') console.log('콘솔', m.type(), m.text().slice(0, 300)); });
   await openAndPlay(p, { url: `http://localhost:${port}/`, file, startAt: Math.max(0, t - 4), freezeAt: t });
   await waitSongTime(p, t - 0.001, 120000);
   await p.waitForTimeout(1500);
   await p.screenshot({ path: `${out}_${t}.png` });
   const st = await p.evaluate(() => window.__orbitStats ?? {});
+  if (process.env.SHOT_FX) console.log('fx', await p.evaluate(() => JSON.stringify([...(window.__orbitTl?.filters ?? new Map())]) + ' ' + JSON.stringify(window.__orbitStats?.filters)));
   console.log('saved', `${out}_${t}.png`, `화질 단계 ${st.quality ?? '?'} · 계산 ${st.frameMs ?? '?'}ms · 그리기 ${st.renderMs ?? '?'}ms`);
   await p.close();
 }

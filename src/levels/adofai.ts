@@ -468,6 +468,12 @@ export function parseFilterProps(v: unknown): Map<string, unknown> {
 }
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, x));
+/** 원작 색 문자열 → [r, g, b] 0~1 (없으면 d) */
+const rgbOf = (c: unknown, d: [number, number, number] = [1, 1, 1]): [number, number, number] => {
+  const h = adofaiColor(c);
+  if (!h) return d;
+  return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255) as [number, number, number];
+};
 
 interface AdvancedConv {
   filters: [string, number][];
@@ -659,6 +665,214 @@ export function advancedFilter(name: string, p: Map<string, unknown>): AdvancedC
         bloom: { intensity: Math.max(0.3, v('Intensity', 50) / 50), threshold: Math.max(0, Math.min(1, v('Threshold', 25) / 100)), ...(col ? { color: col } : {}) },
       };
     }
+    // ── 아래는 #171에서 더한 것 (원작 맵 169개에 나온 확장 필터 전부) ──
+    case 'Color_BrightContrastSaturation':
+      return {
+        filters: [
+          ['Brightness', Math.max(0, Math.min(3, v('Brightness', 100) / 100))],
+          ['ContrastAdj', Math.max(0, Math.min(3, v('Contrast', 100) / 100))],
+          ['SatAdj', Math.max(0, Math.min(4, v('Saturation', 100) / 100))],
+        ],
+      };
+    case 'Color_Invert':
+      return one('Invert', clamp01(v('Fade', 100) / 100));
+    case 'Color_RGB': {
+      const c = rgbOf(p.get('colorrgb'));
+      return { filters: [['ChanR', c[0]], ['ChanG', c[1]], ['ChanB', c[2]]] };
+    }
+    case 'Colors_RgbClamp': {
+      // 채널마다 0~1을 시작~끝으로 (rgb_ 는 세 채널 모두에 한 번 더)
+      const as = v('RGB_Start', 0) / 100;
+      const ae = v('RGB_End', 100) / 100;
+      const out: [string, number][] = [];
+      for (const [c, nm] of [['R', 'Red'], ['G', 'Green'], ['B', 'Blue']] as const) {
+        const st = v(`${nm}_Start`, 0) / 100;
+        const en = v(`${nm}_End`, 100) / 100;
+        out.push([`Chan${c}`, Math.max(0, (en - st) * (ae - as))], [`Off${c}`, Math.max(0, 1 + as + (ae - as) * st)]);
+      }
+      return { filters: out };
+    }
+    case 'Colors_DarkColor':
+      // Alpha만큼 어둡게 (음수면 밝게)
+      return one('Brightness', Math.max(0, Math.min(2, 1 - v('Alpha', 100) / 200)));
+    case 'Colors_BleachBypass': {
+      const a = Math.min(2, Math.max(0, v('Value', 100) / 100));
+      return { filters: [['SatAdj', Math.max(0, 1 - 0.6 * a)], ['ContrastAdj', 1 + 0.4 * a]] };
+    }
+    case 'Colors_HSV': {
+      const turn = (((v('HueShift', 0) / 36000) % 1) + 1) % 1;
+      return {
+        filters: [
+          ['HueShift', turn],
+          ['SatAdj', Math.max(0, Math.min(4, v('Saturation', 100) / 100))],
+          ['Brightness', Math.max(0, Math.min(3, v('ValueBrightness', 100) / 100))],
+        ],
+      };
+    }
+    case 'Color_Switching':
+      return one('ChanSwap', Math.max(0, Math.min(4, Math.round(v('Color', 0)))) + 1);
+    case 'Colors_Adjust_ColorRGB': {
+      const br = v('Brightness', 0) / 100;
+      return {
+        filters: [
+          ['OffR', Math.max(0, 1 + v('Red', 0) / 100 + br)],
+          ['OffG', Math.max(0, 1 + v('Green', 0) / 100 + br)],
+          ['OffB', Math.max(0, 1 + v('Blue', 0) / 100 + br)],
+        ],
+      };
+    }
+    case 'Blur_Dithering2x2':
+    case 'Blur_Regular':
+      // Distance 0 = 흐림 없음 (끄는 대신 0으로 두는 이벤트가 대부분)
+      return one('Blur', 0.5 * clamp01(Math.abs(v('Distance', 100)) / 200));
+    case 'Blur_Blurry':
+      return one('Blur', 0.5 * clamp01(Math.abs(v('Amount', 100)) / 200));
+    case 'Blur_Tilt_Shift':
+    case 'Blur_Tilt_Shift_Hole':
+      // 가장자리만 흐리는 효과 — 화면 전체를 약하게
+      return one('Blur', 0.3 * clamp01(Math.abs(v('Amount', 300)) / 400));
+    case 'Blur_Bloom':
+      return { filters: [], bloom: { intensity: Math.max(0.2, Math.min(3, v('Amount', 150) / 150)), threshold: 0.5 } };
+    case 'Distortion_FishEye':
+      return one('Fisheye', Math.max(0, Math.min(1.5, v('Distortion', 50) / 100)));
+    case 'Distortion_BigFace':
+      return v('Size', 25) < 1 ? { filters: [] } : one('Fisheye', Math.max(0, Math.min(1.5, v('Distortion', 100) / 200)));
+    case 'Distortion_Flag':
+      return one('Waves', Math.max(0.05, Math.min(1.5, Math.abs(v('Distortion', 500)) / 2000)));
+    case 'Distortion_Heat':
+      return one('Waves', 0.6 * clamp01(Math.abs(v('Distortion', 5000)) / 10000));
+    case 'Distortion_Noise':
+      return one('Waves', 0.5 * clamp01(Math.abs(v('Distortion', 100)) / 200));
+    case 'Distortion_Dream':
+      return one('Waves', Math.min(1.5, Math.abs(v('Distortion', 500)) / 2000));
+    case 'Distortion_Dream2':
+      return one('Waves', Math.min(1.5, Math.abs(v('Distortion', 200)) / 400));
+    case 'Distortion_Wave_Horizontal':
+      return one('Waves', Math.min(1.5, Math.abs(v('WaveIntensity', 500000)) / 1000000));
+    case 'Light_Water':
+      return one('Waves', 0.5 * clamp01(Math.abs(v('Alpha', 1))));
+    case 'Light_Water2':
+      return one('Waves', clamp01(Math.abs(v('Intensity', 50)) / 200));
+    case 'Vision_Warp2':
+      return one('Waves', clamp01(Math.abs(v('Intensity', 25)) / 50));
+    case 'Vision_AuraDistortion': {
+      const col = adofaiColor(p.get('color'));
+      return {
+        filters: [
+          ['Aura', Math.min(3, Math.abs(v('Twist', 200)) / 500)],
+          ['AuraSpeed', Math.min(5, Math.abs(v('Speed', 100)) / 100)],
+          ['AuraTint', col ? [1, 3, 5].reduce((t, i) => t + parseInt(col.slice(i, i + 2), 16), 0) / 765 : 0],
+        ],
+      };
+    }
+    case 'Distortion_Twist': {
+      // 세기 100 ≈ 가운데가 2라디안 돈다, 크기 100 = 화면 높이의 절반 반지름
+      const d = v('Distortion', 100);
+      return {
+        filters: [
+          ['TwistX', clamp01(v('CenterX', 50) / 100)],
+          ['TwistY', clamp01(v('CenterY', 50) / 100)],
+          ['TwistSize', Math.max(0.01, Math.min(4, v('Size', 100) / 200))],
+          ['TwistNeg', d < 0 ? 1 : 0],
+          ['Twist', Math.min(40, (Math.abs(d) / 100) * 2)],
+        ],
+      };
+    }
+    case 'EXTRA_Rotation': {
+      const deg = ((v('Rotation', 0) % 360) + 360) % 360;
+      return {
+        filters: [
+          ['RotX', clamp01(v('PositionX', 50) / 100)],
+          ['RotY', clamp01(v('PositionY', 50) / 100)],
+          ['Rotate', (deg * Math.PI) / 180],
+        ],
+      };
+    }
+    case 'Distortion_Aspiration':
+      // 한 점으로 빨려드는 굴절 — 블랙홀 왜곡으로
+      return {
+        filters: [
+          ['HoleX', clamp01(0.5 + v('PosX', 0) / 100)],
+          ['HoleY', clamp01(0.5 + v('PosY', 0) / 100)],
+          ['HoleSize', 0.6],
+          ['Hole', Math.max(0, Math.min(3, Math.abs(v('Value', 50)) / 100))],
+        ],
+      };
+    case 'FX_Mirror':
+      return one('Mirror', 1);
+    case 'TV_Videoflip':
+      return one('Flip', 1);
+    case 'FX_Screens': {
+      // Tiles 0 = 꺼짐, 25600 = 아주 많은 화면 (16개까지만)
+      const t = Math.abs(v('Tiles', 400));
+      return one('Screens', t < 100 ? 0 : Math.min(16, Math.round(Math.sqrt(t / 100))));
+    }
+    case 'TV_Tiles':
+      return one('Pixelate', 0.5 * clamp01(v('Fade', 100) / 100));
+    case 'Edge_Sobel':
+    case 'Drawing_Laplacian':
+      return one('EdgeOnly', 1);
+    case 'Edge_Sigmoid':
+      return one('Edge', clamp01(v('Gain', 1000) / 1000));
+    case 'Drawing_Lines':
+    case 'Drawing_Crosshatch':
+      // 연필 선화: 윤곽 + 흑백
+      return { filters: [['Edge', 1], ['Grayscale', 0.8]] };
+    case 'Drawing_CellShading':
+    case 'Drawing_NewCellShading':
+      return { filters: [['Edge', 1], ['Posterize', 0.6]] };
+    case 'Drawing_EnhancedComics':
+      return { filters: [['Edge', 1], ['Posterize', 1], ['Dots', 0.35]] };
+    case 'Drawing_Manga_Flash_Color': {
+      const c = rgbOf(p.get('color'), [1, 1, 1]);
+      return { filters: [['MangaR', c[0]], ['MangaG', c[1]], ['MangaB', c[2]], ['MangaFlash', clamp01(v('Intensity', 100) / 100)]] };
+    }
+    case 'Gradients_FireGradient':
+    case 'Gradients_Therma':
+    case 'Gradients_NeonGradient':
+    case 'Gradients_ElectricGradient':
+    case 'Gradients_Rainbow':
+    case 'Gradients_Hue':
+    case 'Gradients_Tech':
+    case 'Gradients_Ansi': {
+      const kind = { Gradients_FireGradient: 0, Gradients_Therma: 1, Gradients_NeonGradient: 2, Gradients_ElectricGradient: 3, Gradients_Rainbow: 4, Gradients_Hue: 4, Gradients_Tech: 5, Gradients_Ansi: 6 }[n];
+      return { filters: [['GradKind', kind], ['Gradient', clamp01(v('Fade', 100) / 100)]] };
+    }
+    case 'TV_Posterize':
+      return one('Posterize', clamp01(v('Fade', 100) / 100));
+    case 'TV_ARCADE_Fast':
+      return one('Arcade', clamp01(v('Fade', 100) / 100));
+    case 'TV_Horror': {
+      const f = clamp01(v('Fade', 100) / 100);
+      return { filters: [['Grayscale', f], ['Grain', 0.6 * f], ['Vignette', f]] };
+    }
+    case 'TV_BrokenGlass': {
+      const any = ['broken_small', 'broken_medium', 'broken_high', 'broken_big'].some((k) => num(p.get(k), 0) !== 0);
+      return any ? { filters: [['Aberration', 0.5], ['Waves', 0.15]] } : { filters: [] };
+    }
+    case 'FX_DigitalMatrix':
+      // 초록 글자 비 — 초록으로 물들이고 잘게
+      return { filters: [['ChanR', 0.3], ['ChanG', 1.2], ['ChanB', 0.3], ['Pixelate', 0.2]] };
+    case 'FX_DigitalMatrixDistortion':
+      return one('Glitch', 1);
+    case 'Fly_Vision': {
+      const f = clamp01(v('Fade', 100) / 100);
+      return { filters: [['HexSize', 28], ['Hex', 0.6 * f], ['Fisheye', 0.5 * f]] };
+    }
+    case 'AAA_SuperComputer':
+    case 'AAA_SuperHexagon': {
+      const c = rgbOf(p.get(n === 'AAA_SuperHexagon' ? 'hexacolor' : 'bordercolor'), [0, 0, 0]);
+      const size = n === 'AAA_SuperHexagon' ? Math.max(8, Math.min(96, v('HexaSize', 1000) / 30)) : 32;
+      return {
+        filters: [['HexR', c[0]], ['HexG', c[1]], ['HexB', c[2]], ['HexSize', size], ['Hex', clamp01(Math.abs(v('AlphaHexa', 100)) / 100)]],
+      };
+    }
+    case 'AAA_WaterDrop':
+      return { filters: [['DropSpeed', Math.min(5, Math.abs(v('Speed', 100)) / 500)], ['Drops', Math.min(2, Math.abs(v('Distortion', 2400)) / 2400)]] };
+    case 'Vision_Psycho':
+      return { filters: [['Funk', 1], ['Waves', 0.4]] };
+    case 'FX_Psycho':
+      return { filters: [['Funk', 1], ['Waves', Math.min(1.5, Math.abs(v('Distortion', 50)) / 100)]] };
     default:
       return null;
   }
@@ -1062,7 +1276,8 @@ export function convertAdofai(text: string): AdofaiResult {
           type: 'Filter',
           filter: neg ? 'ContrastAdj' : name,
           enabled: on,
-          intensity: neg ? Math.max(0, 1 + raw / 400) : Math.max(0, Math.min(100, raw / 100)),
+          // 물방울은 음수도 쓴다 (원작 맵: −10) — 크기로
+          intensity: neg ? Math.max(0, 1 + raw / 400) : Math.max(0, Math.min(100, (name === 'WaterDrop' ? Math.abs(raw) : raw) / 100)),
           ...(onOff(e.disableOthers) ? { exclusive: true } : {}),
           ...(num(e.duration, 0) > 0 ? { duration: dur(e.duration, 0) } : {}),
           ...(fe ? { ease: fe } : {}),
@@ -1090,17 +1305,18 @@ export function convertAdofai(text: string): AdofaiResult {
           vis({ floor, type: 'Bloom', enabled: on, ...conv.bloom });
           break;
         }
-        for (const [name, v] of conv.filters) {
+        // '다른 필터 끄기'는 첫 필터에만 (여러 ORBIT 필터로 바뀌는 확장 필터가 서로를 지우지 않게)
+        conv.filters.forEach(([name, v], i) => {
           vis({
             floor,
             type: 'Filter',
             filter: name,
             enabled: on,
             intensity: Math.max(0, Math.min(100, v)),
-            ...(onOff(e.disableOthers) ? { exclusive: true } : {}),
+            ...(i === 0 && onOff(e.disableOthers) ? { exclusive: true } : {}),
             ...d,
           });
-        }
+        });
         break;
       }
       case 'Bloom':
