@@ -139,6 +139,12 @@ function fillMinOf(g: number): number {
 }
 
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
+/** 이 초당 타일 목표부터 25ms 간격 소리까지 잡는다 (G5쯤부터 — 40ms면 G10~U4가 초당 10.7타일로 같았다) */
+export let FAST_TPS = 12.5;
+export function setFastTps(v: number): void {
+  FAST_TPS = v;
+}
+
 export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>; pick: PickConfig; maxSpin: number; pseudo: number } {
   const g = Math.max(1, Math.min(60, Math.round(pgu)));
   let i = 0;
@@ -910,8 +916,9 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   // 촘촘한 난이도는 작은 소리까지 잡은 onset으로.
   const pc = pg?.pick ?? PICK_CFG[diff as Exclude<AutoDifficulty, 'full'>];
   const dense = pc.tps !== undefined ? pc.tps >= 7 : pc.npb >= 2.5;
-  // 아주 촘촘한 단계(초당 18타일 넘게)는 25ms 간격 소리까지
-  const fast = (pc.tps ?? 0) >= 18;
+  // 촘촘한 단계는 25ms 간격 소리까지
+  // (의사동타를 넣기 전 목표로 판단 — 나눈 목표로 보면 U5가 문턱 아래로 떨어져 G10보다 성겼다)
+  const fast = (pc.tps ?? 0) * (1 + (pg?.pseudo ?? 0)) >= FAST_TPS;
   const pickOnsets = dense ? detectOnsets(samples, sampleRate, { sensitivity: fast ? 0.8 : 0.7, minGap: fast ? 0.025 : 0.04 }) : onsets;
   const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
   const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
@@ -956,12 +963,18 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   let res = build(maxSpin);
   // 촘촘한 PGU 단계: 공전 속도 상한 때문에 연타가 90°·45°로 말려 길이 많이 겹치면 상한을 올려(곧게 펴) 한 번 더 짜고 덜 겹치는 쪽
   if (res && pg) {
-    const ov = (l: LevelData) => overlapsBesidesMultiHits(l.path, l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor));
+    // 의사동타 가시(15°·30° 타일)는 앞 타일 쪽으로 접히는 게 원래 모양이라 동타처럼 뺀다
+    const ov = (l: LevelData) => {
+      const spikes = compileChart(l).tiles.flatMap((t, i) => (t.theta > 1 && t.theta < 31 ? [i] : []));
+      return overlapsBesidesMultiHits(l.path, [...l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor), ...spikes]);
+    };
     let o1 = ov(res.level);
     const okOv = Math.max(4, res.level.path.length * 0.003);
     // 상한을 올려(곧게 펴) 보고, 그래도 많으면 더 올리거나 낮춰(다른 각도로) 본다
     // (P1·P5는 2박 빈칸이 머리핀(360°)이 돼 겹치기도 해서 1.5박까지만 비우는 것도)
-    for (const [k, gap] of [[1.4], [2], [0.75], [1, 1.5]] as [number, number?][]) {
+    // U는 상한이 높아(사람 국사무쌍 1360~2720) 너무 빨리 도는 꺾임이 겹치기도 한다 → 절반까지 낮춰도 본다
+    for (const [k, gap] of [[1.4], [2], [0.75], [0.5], [1, 1.5]] as [number, number?][]) {
+      if (k === 0.5 && maxSpin < 1200) continue;
       if (o1 <= okOv) break;
       const alt = build(Math.round(maxSpin * k), gap);
       const o2 = alt ? ov(alt.level) : Infinity;
@@ -1389,7 +1402,7 @@ export interface PathPlan {
 /** 자동 채보 길의 큰 방향: 오른쪽(0°)으로 흘러가되 8마디(32박)마다 조금씩 비스듬히 — 사람 맵처럼 강줄기 모양 */
 const STYLE_SWAY = [0, 30, -25, 45, 10, -40, 20, -15];
 /** 시험용: 패턴 길을 늘 쓰기('force') · 쓰지 않기('off') · 보통('auto') */
-let PATTERN_MODE: 'auto' | 'force' | 'off' = 'off'; // 시험 중 — 아직 예전 길보다 낫지 않아 기본은 끔
+let PATTERN_MODE: 'auto' | 'force' | 'off' = 'auto'; // PGU: 띠 길(의사동타 포함)이 예전 길보다 많이 겹치지 않으면 띠 길
 export function setPatternMode(v: 'auto' | 'force' | 'off'): void {
   PATTERN_MODE = v;
 }
