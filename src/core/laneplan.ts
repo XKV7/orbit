@@ -22,6 +22,10 @@ export interface LanePlan {
   dir: Dir;
   midspins: number[];
   path: number[];
+  /** 의사동타 타일 번호 (가시처럼 앞 타일 쪽으로 접힌다 — 겹침 셈에서 동타처럼 뺀다) */
+  pseudos: number[];
+  /** 의사동타를 넣은 뒤 타일마다 치는 박 (곡 박) */
+  hitBeats: number[];
 }
 
 const flip = (d: Dir): Dir => (d === 'CW' ? 'CCW' : 'CW');
@@ -55,6 +59,8 @@ export let TWIRL_COST = 1.0;
 export let BAND = 3;
 /** 바로 앞 타일에서도 트윌했으면 덧붙는 비용 (매 타일 트윌 = 계단 — 번잡하다. 사람 맵은 두세 타일마다 접는 ㄹ자) */
 export let STAIR = 3;
+/** 의사동타 두 타일 사이 최대 시간 (초) */
+export const PSEUDO_SEC = 0.045;
 /** 곧은 줄이면 허용하는 공전 BPM 상한 */
 export let HARD_BPM = 1300;
 /** 상한을 넘는 배율에서 곧지 않은 타일 하나의 비용 */
@@ -67,7 +73,7 @@ export function setLaneTune(t: { turn90?: number; twirl?: number; band?: number;
   if (t.twirl !== undefined) TWIRL_COST = t.twirl;
 }
 
-export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number; maxBpm: number; startDir?: Dir; speedCost?: number }): LanePlan {
+export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number; maxBpm: number; startDir?: Dir; speedCost?: number; pseudo?: { rate: number; acc: number[] } }): LanePlan {
   const n = gaps.length;
   const maxM = opts.maxBpm / opts.bpm;
   const speedCost = opts.speedCost ?? 6;
@@ -85,7 +91,8 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   // 곧은 줄(180°)은 공전 상한을 넘어도 된다 (빨리 도는 꺾임이 어렵지, 곧은 연타는 곡 박자 그대로 — 사람 P18 Vivid도 635 BPM 곧은 줄).
   // 상한을 넘는 배율에서는 곧지 않은 타일마다 비용을 크게.
   const hardM = Math.max(maxM, HARD_BPM / opts.bpm);
-  const cands = [0.25, 0.5, 1, 2, 4, 8, 16].filter((m) => m <= hardM + 1e-9);
+  // 셋잇단 구간은 ×3·×1.5로 곧게 (사람 U맵 — 120° 육각형으로 말리면 낙서처럼 꼬였다)
+  const cands = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16].filter((m) => m <= hardM + 1e-9);
   const mults: number[] = new Array(n).fill(1);
   // 동적 계획: 프레이즈 i에서 배율 j까지의 최소 비용
   const P = phrases.length;
@@ -125,7 +132,9 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
       let arg = 0;
       for (let q = 0; q < cands.length; q++) {
         const r = cands[j] / cands[q];
-        const ch = r === 1 ? 0 : Math.abs(Math.log2(r)) <= 2 ? speedCost : speedCost * 4;
+        const l2 = Math.abs(Math.log2(r));
+        const pow2 = Math.abs(l2 - Math.round(l2)) < 1e-6;
+        const ch = r === 1 ? 0 : (pow2 ? 1 : 1.5) * (l2 <= 2.01 ? speedCost : speedCost * 4);
         const c = cost[i - 1][q] + ch;
         if (c < best) {
           best = c;
@@ -141,6 +150,49 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
     for (let k = phrases[i][0]; k < phrases[i][1]; k++) mults[k] = cands[j];
     j = back[i][j] >= 0 ? back[i][j] : j;
   }
+  // 2.5) 의사동타 (사람 U맵: 화음·센 소리를 15°·30° 가시 두 타일로 — 국사무쌍 30° 모양 39%, Phantigma 27%).
+  //      센 소리 뒤에 거의 동시(45ms 안)인 타일 하나를 끼우고, 다음 간격에서 그만큼 뺀다 (곡 시각 그대로).
+  const ps = new Map<number, number>();
+  if (opts.pseudo && opts.pseudo.rate > 0) {
+    const want = Math.round(n * opts.pseudo.rate);
+    const order = [...Array(n).keys()].sort((a, b) => (opts.pseudo!.acc[b] ?? 0) - (opts.pseudo!.acc[a] ?? 0));
+    for (const k of order) {
+      if (ps.size >= want) break;
+      if (k + 1 >= n || gaps[k] <= 1e-9 || gaps[k + 1] <= 1e-9) continue;
+      if (ps.has(k - 1) || ps.has(k + 1) || ps.has(k - 2) || ps.has(k + 2)) continue;
+      const m = mults[k + 1];
+      const V = opts.bpm * m;
+      const t = 10 / V <= PSEUDO_SEC ? 1 / 6 : 5 / V <= PSEUDO_SEC ? 1 / 12 : 0;
+      if (!t) continue;
+      // 남은 회전이 너무 작으면(45° 미만) 안 넣는다
+      if (gaps[k + 1] * m - t < 0.25 - 1e-9) continue;
+      ps.set(k, t / m);
+    }
+  }
+  const G: number[] = [];
+  const M: number[] = [];
+  const HB: number[] = [];
+  const PS = new Set<number>();
+  let carry = 0;
+  for (let k = 0; k < n; k++) {
+    G.push(gaps[k] - carry);
+    M.push(mults[k]);
+    HB.push(hitBeats[k]);
+    carry = 0;
+    const d = ps.get(k);
+    if (d !== undefined) {
+      PS.add(G.length);
+      G.push(d);
+      M.push(mults[k + 1]);
+      HB.push(hitBeats[k] + d);
+      carry = d;
+    }
+  }
+  return place3(G, M, HB, PS, opts);
+}
+
+function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<number>, opts: { startDir?: Dir }): LanePlan {
+  const n = gaps.length;
   // 3) 방향 고르기
   const xs: number[] = [0];
   const ys: number[] = [0];
@@ -220,13 +272,13 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
       continue;
     }
     let best: { d: Dir; a: number; c: number } | null = null;
-    const straight = Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
+    const straight = Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9 || PS.has(k);
     for (const d of straight ? [dir] : [dir, flip(dir)]) {
       const a = step(heading, t, d, k === 0);
       const x = xs[xs.length - 1] + TILE_LEN * Math.cos(rad(a));
       const y = ys[ys.length - 1] + TILE_LEN * Math.sin(rad(a));
       let c = place(x, y, k) + (d !== dir ? twc(k, lastTw) : 0);
-      if (clash(x, y, xs.length)) c += 1000;
+      if (!PS.has(k) && clash(x, y, xs.length)) c += 1000;
       // 몇 칸 앞까지 (방향은 띠 쪽으로 고르며) 막히지 않는지
       let h = a;
       let dd = d;
@@ -279,5 +331,5 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
     const uy = Math.sin(rad(laneDir));
     maxProg = Math.max(maxProg, ((xs[i + 1] - ox) * ux + (ys[i + 1] - oy) * uy) / TILE_LEN);
   }
-  return { turns, pauses, mults, twirls, dir: startDir, midspins, path };
+  return { turns, pauses, mults, twirls, dir: startDir, midspins, path, pseudos: [...PS], hitBeats };
 }
