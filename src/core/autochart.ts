@@ -991,7 +991,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       return overlapsBesidesMultiHits(l.path, [...l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor), ...spikes]);
     };
     let o1 = ov(res.level);
-    const okOv = Math.max(4, res.level.path.length * (pg.pseudo ? 0.1 : 0.003));
+    const okOv = Math.max(4, res.level.path.length * 0.003);
     // 상한을 올려(곧게 펴) 보고, 그래도 많으면 더 올리거나 낮춰(다른 각도로) 본다
     // (P1·P5는 2박 빈칸이 머리핀(360°)이 돼 겹치기도 해서 1.5박까지만 비우는 것도)
     // U는 상한이 높아(사람 국사무쌍 1360~2720) 너무 빨리 도는 꺾임이 겹치기도 한다 → 절반까지 낮춰도 본다
@@ -1169,7 +1169,8 @@ export function levelFromHits(
     const ovSt = st.overlaps ?? countOverlaps(st.path);
     // G·U(의사동타가 있는 단계)는 사람 맵도 지나온 길을 가로지르는 곳이 꽤 있다(TUF 무지개 테두리 맵: 3칸 넘게 떨어진 타일이 겹치는 곳
     // 100타일당 7~16) → 타일의 10%까지는 띠 길을 쓴다. P는 예전처럼 거의 안 겹치게.
-    const slack = opts.pseudoRate ? 0.1 : 0.003;
+    // (#169에선 G·U에 타일 10%까지 허용했다가 꼬인 길이 그대로 나왔다(사용자 '전체적으로 별로') → 다시 거의 안 겹치게)
+    const slack = 0.003;
     if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * slack)))) st = lp;
   }
 
