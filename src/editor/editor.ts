@@ -1300,14 +1300,15 @@ export class EditorScreen implements Screen {
     await this.eng.resume();
     const tile = this.chart.tiles[this.sel];
     const songStart = tile.time - (2 * 60) / tile.bpm;
+    await this.sfx.ready();
     this.eng.cancelScheduled();
     this.eng.play(buf, songStart, this.level.settings.pitch, this.level.settings.volume, 0.1, bandGains(this.bandState));
-    const until = songStart + 120;
-    for (let i = this.sel; i <= this.chart.finish && this.chart.times[i] < until; i++) {
-      if (i > this.sel && this.chart.times[i] === this.chart.times[i - 1]) continue;
-      this.sfx.hit(this.eng.ctxTimeForSong(this.chart.times[i]), true);
-    }
+    // 타격음은 몇 초 앞까지만 예약하고 프레임마다 이어서 (예전: 120초치를 한꺼번에 — 처음 듣기에서 소리가 깨졌다)
+    this.previewNext = this.sel;
+    this.previewUntil = songStart + 120;
+    this.previewLast = NaN;
     this.previewing = true;
+    this.schedulePreviewHits();
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.renderSide();
   }
@@ -1361,6 +1362,23 @@ export class EditorScreen implements Screen {
       );
     });
     if (bandGains(st)) bar.append(h('button', { class: 'ed-band-btn', title: '모두 듣기', onclick: () => this.setBands((x) => { x.solo = -1; x.mute = x.mute.map(() => false); }) }, '모두'));
+  }
+
+  private previewNext = 0;
+  private previewUntil = 0;
+  private previewLast = NaN;
+  /** 미리 듣기 타격음: 지금 곡 시각 3초 앞까지 예약 */
+  private schedulePreviewHits(): void {
+    if (!this.previewing) return;
+    const horizon = Math.min(this.previewUntil, this.eng.songTime() + 3);
+    const times = this.chart.times;
+    while (this.previewNext <= this.chart.finish && times[this.previewNext] < horizon) {
+      const t = times[this.previewNext++];
+      // 같은 시각(미드스핀 등)은 한 번만
+      if (t === this.previewLast) continue;
+      this.previewLast = t;
+      this.sfx.hit(this.eng.ctxTimeForSong(t), true);
+    }
   }
 
   private stopPreview(): void {
@@ -2909,6 +2927,7 @@ export class EditorScreen implements Screen {
     });
     stage.frame(0, 0);
     if (this.previewing) {
+      this.schedulePreviewHits();
       this.wave.playhead = this.eng.songTime();
       this.wave.focus(this.wave.playhead);
       this.wave.draw();
