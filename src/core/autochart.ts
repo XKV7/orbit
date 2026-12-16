@@ -7,7 +7,7 @@ import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
 import { pickNotes, type PickConfig } from './notepick';
 import type { Action, Dir, LevelData } from './types';
-import { patternPlan } from './patternplan';
+import { lanePlan } from './laneplan';
 
 /**
  * 음원 → 레벨 자동 생성. 순수 함수.
@@ -1092,17 +1092,18 @@ export function levelFromHits(
 
   // 원작 맵처럼 꾸며 배치 (동타·트윌·빠른 구간 속도 변경)
   let st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, opts.maxBpm ?? 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
-  if ((opts.pattern || PATTERN_MODE === 'force') && PATTERN_MODE !== 'off' && !intervals.some((g) => g <= 0)) {
-    const goal = (k: number) => STYLE_SWAY[Math.floor(Math.max(0, hits[Math.min(k, hits.length - 1)] ?? 0) / 32) % STYLE_SWAY.length];
-    let pp: StyledPlan | null = null;
+  if ((opts.pattern || PATTERN_MODE === 'force') && PATTERN_MODE !== 'off') {
+    // 띠 따라 길 짜기 (laneplan.ts): 사람 U맵처럼 한 방향 띠 안에서 — 예전 길보다 많이 겹치지 않으면 이것
+    let lp: StyledPlan | null = null;
     for (const d of ['CW', 'CCW'] as Dir[]) {
-      const p = patternPlan(intervals, { bpm, maxBpm: opts.maxBpm ?? 250, startDir: d, goal });
-      const cand: StyledPlan = { turns: p.turns, pauses: p.pauses, mults: p.mults, twirls: p.twirls, dir: p.dir, holds: intervals.map(() => false), midspins: p.midspins, path: p.path, overlaps: countOverlaps(p.path) };
-      if (!pp || cand.overlaps! < pp.overlaps!) pp = cand;
+      const p = lanePlan(intervals, hits, { bpm, maxBpm: opts.maxBpm ?? 250, startDir: d });
+      const cand: StyledPlan = { turns: p.turns, pauses: p.pauses, mults: p.mults, twirls: p.twirls, dir: p.dir, holds: intervals.map(() => false), midspins: p.midspins, path: p.path, overlaps: overlapsBesidesMultiHits(p.path, p.midspins) };
+      if (!lp || cand.overlaps! < lp.overlaps!) lp = cand;
     }
     const ovSt = st.overlaps ?? countOverlaps(st.path);
-    if (pp && (PATTERN_MODE === 'force' || pp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * 0.003)))) st = pp;
+    if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * 0.003)))) st = lp;
   }
+
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;
