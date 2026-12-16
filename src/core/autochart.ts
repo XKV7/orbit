@@ -927,7 +927,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   const fast = (pc.tps ?? 0) >= FAST_TPS;
   const pickOnsets = dense ? detectOnsets(samples, sampleRate, { sensitivity: fast ? 0.8 : 0.7, minGap: fast ? 0.025 : 0.04 }) : onsets;
   const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
-  const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
+  let picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
   // 채움 후보: 격자 중 소리가 조금이라도 있는 곳 (세기 순 상위 절반)
   const fillTh = percentile(pos.map((p) => p.s), 0.5);
   const fill = pos.filter((p) => p.s > 0 && p.s >= fillTh).map((p) => p.b);
@@ -945,6 +945,21 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
     return min !== Infinity && min >= start * 0.55;
   };
   void sustain;
+  // 조용한 곳: 0.02초 음량이 곡의 큰 음량(상위 10%)의 6%(약 −24dB) 아래 — 이런 곳은 빈칸을 박으로 채우지 않는다.
+  // 예전엔 1.5박 넘는 빈칸을 소리와 상관없이 1박마다 메워, 곡이 쉬는 곳·끝난 뒤에도 타일이 이어졌다(사용자).
+  const rmsSorted = Float32Array.from(rms.v).sort();
+  const loudRms = rmsSorted[Math.floor(rmsSorted.length * 0.9)] ?? 0;
+  const quietT = (t: number) => Math.max(lvl(t - 0.06), lvl(t), lvl(t + 0.06)) < loudRms * 0.06;
+  const quietBeats = (b0: number, b1: number) => quietSpan(quietT, first + b0 * beat, first + b1 * beat);
+  // 곡이 실제로 끝나는 곳: 마지막으로 큰 음량의 10%를 넘은 때 — 그 뒤(잔향·무음)의 소리는 치지 않는다
+  let musicEnd = songEnd;
+  for (let i = rms.v.length - 1; i >= 0; i--) {
+    if (rms.v[i] >= loudRms * 0.1) {
+      musicEnd = Math.min(songEnd, (i + 1) * rms.hop);
+      break;
+    }
+  }
+  picked = picked.filter((b) => first + b * beat <= musicEnd + 0.05);
   const build = (maxBpm: number, maxGapBeats = pg && opts.pgu! <= 5 ? 2 : 1.5) =>
     levelFromHits(picked, bpm, first, {
       // 구간 배율(1.5배 토끼·0.75배 달팽이로 길 모양을 꺾던 것)은 쓰지 않는다 — 속도 아이콘이 많아 읽기 어려웠다(사용자).
@@ -956,6 +971,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       pseudoRate: pg?.pseudo,
       minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
       maxGapBeats,
+      quiet: quietBeats,
       style: STYLE_LEVEL[diff],
       accent: (b) => onsetStrength(o, first + b * beat),
       // 홀드는 넣지 않는다 — 긴 홀드는 제자리 공전(Pause)을 함께 넣어야 해서 '필요 없는 공전 구간'이 생겼다(사용자)
@@ -1030,6 +1046,18 @@ function fxSeed(samples: Float32Array, bpm: number): number {
 }
 
 /** 음량 포락선 (RMS, hop초 간격) */
+/** t0~t1(초) 중 조용한 곳이 80% 넘는가 (0.05초 간격으로 봄) */
+export function quietSpan(quiet: (t: number) => boolean, t0: number, t1: number): boolean {
+  if (!(t1 > t0)) return false;
+  let n = 0;
+  let q = 0;
+  for (let t = t0; t <= t1; t += 0.05) {
+    n++;
+    if (quiet(t)) q++;
+  }
+  return n > 0 && q / n >= 0.8;
+}
+
 export function rmsEnvelope(samples: Float32Array, sampleRate: number, hopSec = 0.02): { hop: number; v: Float32Array } {
   const hop = Math.max(1, Math.round(hopSec * sampleRate));
   const v = new Float32Array(Math.ceil(samples.length / hop));
@@ -1075,6 +1103,8 @@ export function levelFromHits(
     form?: SongForm;
     /** 빈 곳을 채우기 시작하는 길이 (박, 기본 1.5) */
     maxGapBeats?: number;
+    /** b0~b1(박)이 거의 조용한가 — 조용한 빈 곳은 채우지 않는다 */
+    quiet?: (b0: number, b1: number) => boolean;
     /** 사람 맵 패턴으로 길 짜기 (PGU): 예전 길보다 많이 겹치지 않으면 패턴 길을 쓴다 */
     pattern?: boolean;
     /** 의사동타 비율 (센 소리 중 이만큼을 15°·30° 두 타일로) — 띠 길에서만 */
@@ -1093,7 +1123,9 @@ export function levelFromHits(
   let prev = 0;
   for (const b of [...beats].sort((x, y) => x - y)) {
     if (b <= 0) continue;
-    while (b - prev > maxGap + 1e-9) {
+    // 빈 곳 대부분이 조용하면(곡이 쉬는 곳) 채우지 않고 그대로 둔다 — 긴 간격은 길 짜기가 속도 배율로 처리
+    const restGap = b - prev > maxGap + 1e-9 && !!opts.quiet?.(prev + 0.5, b - 0.5);
+    while (!restGap && b - prev > maxGap + 1e-9) {
       // 소리가 길게 이어지면 빈 곳을 채우지 않고 홀드 (2박까지)
       if (b - prev <= 2 + 1e-9 && hits.length > 0 && opts.sustain?.(prev, b)) {
         holdAt.add(hits.length);
