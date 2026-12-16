@@ -49,7 +49,7 @@ function turnCost(x: number): number {
   if (Math.abs(x - 0.5) < 1e-9) return TURN90;
   if (x < 1) return 0.4;
   if (x <= 1.5 + 1e-9) return 0.8;
-  if (x <= 2 + 1e-9) return 3; // 360° 머리핀
+  if (x <= 2 + 1e-9) return 8; // 360° 머리핀 — 고를 방향이 없어 지나온 길로 되돌아가 겹친다
   return 6; // 일시 공전이 생김
 }
 /** 90° 타일 비용 · 트윌 비용 (시험용으로 바꿀 수 있게) */
@@ -61,12 +61,24 @@ export let BAND = 3;
 export let STAIR = 3;
 /** 의사동타 두 타일 사이 최대 시간 (초) */
 export const PSEUDO_SEC = 0.045;
+/** 몇 칸 앞까지 막히지 않는지 볼지 */
+export let LOOK = 16;
+/** 띠에서 뒤로 물러나는 칸당 비용 */
+export let BACK = 4;
+/** 지나온 타일 1칸 안에 붙을 때 타일당 비용 */
+export let NEAR = 1;
+/** 의사동타 뒤 남는 회전 하한 (박) */
+export let PSEUDO_REST = 0.8;
 /** 곧은 줄이면 허용하는 공전 BPM 상한 */
-export let HARD_BPM = 1300;
+export let HARD_BPM = 2800;
 /** 상한을 넘는 배율에서 곧지 않은 타일 하나의 비용 */
 export let OVER_CAP = 5;
-export function setLaneTune(t: { turn90?: number; twirl?: number; band?: number; stair?: number; hard?: number }): void {
+export function setLaneTune(t: { turn90?: number; twirl?: number; band?: number; stair?: number; hard?: number; look?: number; back?: number; near?: number; rest?: number }): void {
   if (t.stair !== undefined) STAIR = t.stair;
+  if (t.look !== undefined) LOOK = t.look;
+  if (t.rest !== undefined) PSEUDO_REST = t.rest;
+  if (t.near !== undefined) NEAR = t.near;
+  if (t.back !== undefined) BACK = t.back;
   if (t.hard !== undefined) HARD_BPM = t.hard;
   if (t.band !== undefined) BAND = t.band;
   if (t.turn90 !== undefined) TURN90 = t.turn90;
@@ -107,6 +119,8 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
       if (g <= 1e-9) continue;
       const x = g * m;
       c += turnCost(x);
+      // 360° 머리핀 옆의 곧은 타일은 지나온 타일 위로 되돌아간다
+      if (Math.abs(x - 2) < 1e-9 && ((k > a && Math.abs(gaps[k - 1] * m - 1) < 1e-9) || (k + 1 < b && Math.abs(gaps[k + 1] * m - 1) < 1e-9))) c += 15;
       if (m > maxM + 1e-9 && Math.abs(x - 1) > 1e-9) c += OVER_CAP;
       if (k > a && Math.abs(gaps[k] - gaps[k - 1]) < 1e-9) same++;
     }
@@ -152,20 +166,44 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   }
   // 2.5) 의사동타 (사람 U맵: 화음·센 소리를 15°·30° 가시 두 타일로 — 국사무쌍 30° 모양 39%, Phantigma 27%).
   //      센 소리 뒤에 거의 동시(45ms 안)인 타일 하나를 끼우고, 다음 간격에서 그만큼 뺀다 (곡 시각 그대로).
+  // 겹친 곳은 그 근처 의사동타를 빼고 다시 (최대 4번)
+  const banned = new Set<number>();
+  let best: LanePlan | null = null;
+  let bestOv = Infinity;
+  for (let round = 0; round < 4; round++) {
+    const { plan, orig } = expand(banned);
+    const pairs = overlapPairs(plan.path, plan.pseudos, plan.midspins);
+    if (pairs.length < bestOv) {
+      bestOv = pairs.length;
+      best = plan;
+    }
+    if (!pairs.length || !opts.pseudo) break;
+    let more = false;
+    for (const [i, j] of pairs)
+      for (let q = Math.max(0, orig[Math.min(j, orig.length - 1)] - 6); q <= orig[Math.min(i, orig.length - 1)] + 1; q++)
+        if (!banned.has(q)) {
+          banned.add(q);
+          more = true;
+        }
+    if (!more) break;
+  }
+  return best!;
+
+  function expand(banned: Set<number>): { plan: LanePlan; orig: number[] } {
   const ps = new Map<number, number>();
   if (opts.pseudo && opts.pseudo.rate > 0) {
     const want = Math.round(n * opts.pseudo.rate);
     const order = [...Array(n).keys()].sort((a, b) => (opts.pseudo!.acc[b] ?? 0) - (opts.pseudo!.acc[a] ?? 0));
     for (const k of order) {
       if (ps.size >= want) break;
-      if (k + 1 >= n || gaps[k] <= 1e-9 || gaps[k + 1] <= 1e-9) continue;
+      if (banned.has(k) || k + 1 >= n || gaps[k] <= 1e-9 || gaps[k + 1] <= 1e-9) continue;
       if (ps.has(k - 1) || ps.has(k + 1) || ps.has(k - 2) || ps.has(k + 2)) continue;
       const m = mults[k + 1];
       const V = opts.bpm * m;
       const t = 10 / V <= PSEUDO_SEC ? 1 / 6 : 5 / V <= PSEUDO_SEC ? 1 / 12 : 0;
       if (!t) continue;
-      // 남은 회전이 너무 작으면(45° 미만) 안 넣는다
-      if (gaps[k + 1] * m - t < 0.25 - 1e-9) continue;
+      // 곧은 줄(180°) 위에만: 30° + 150° (사람 국사무쌍 30°·150°·330°). 90° 자리에 넣으면 30°+60°로 접혀 길이 엉켰다
+      if (gaps[k + 1] * m - t < PSEUDO_REST - 1e-9) continue;
       ps.set(k, t / m);
     }
   }
@@ -173,11 +211,32 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   const M: number[] = [];
   const HB: number[] = [];
   const PS = new Set<number>();
+  const O: number[] = [];
   let carry = 0;
+  // 동타(간격 0)도 미드스핀 대신 가시(의사동타)로 — 미드스핀은 앞 타일 자리로 되돌아가 뒤 길이 지나온 타일과 겹쳤다
+  const psT = (k: number, rest: number) => {
+    const m = mults[k];
+    const V = opts.bpm * m;
+    const t = 10 / V <= PSEUDO_SEC ? 1 / 6 : 5 / V <= PSEUDO_SEC ? 1 / 12 : 1 / 12;
+    return rest * m - t >= PSEUDO_REST - 1e-9 ? t / m : 0;
+  };
   for (let k = 0; k < n; k++) {
+    if (k > 0 && gaps[k] <= 1e-9 && carry === 0 && k + 1 < n) {
+      const d = psT(k + 1, gaps[k + 1]);
+      if (d > 0) {
+        PS.add(G.length);
+        G.push(d);
+        M.push(mults[k]);
+        HB.push(hitBeats[k] + d);
+        O.push(k);
+        carry = d;
+        continue;
+      }
+    }
     G.push(gaps[k] - carry);
     M.push(mults[k]);
     HB.push(hitBeats[k]);
+    O.push(k);
     carry = 0;
     const d = ps.get(k);
     if (d !== undefined) {
@@ -185,10 +244,39 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
       G.push(d);
       M.push(mults[k + 1]);
       HB.push(hitBeats[k] + d);
+      O.push(k);
       carry = d;
     }
   }
-  return place3(G, M, HB, PS, opts);
+  return { plan: place3(G, M, HB, PS, opts), orig: O };
+  }
+}
+
+/** 겹친 타일 쌍 (3칸 넘게 떨어진 타일이 0.6칸 안) — 의사동타·동타 가시 근처끼리는 뺀다 */
+function overlapPairs(path: number[], pseudos: number[], mids: number[]): [number, number][] {
+  const xs = [0];
+  const ys = [0];
+  for (const a of path) {
+    xs.push(xs[xs.length - 1] + TILE_LEN * Math.cos(rad(a)));
+    ys.push(ys[ys.length - 1] + TILE_LEN * Math.sin(rad(a)));
+  }
+  const spike = new Set<number>();
+  for (const p of [...pseudos, ...mids]) for (let q = p - 2; q <= p + 2; q++) spike.add(q);
+  const grid = new Map<string, number[]>();
+  const out: [number, number][] = [];
+  for (let i = 0; i < xs.length; i++) {
+    const cx = Math.floor(xs[i] / TILE_LEN);
+    const cy = Math.floor(ys[i] / TILE_LEN);
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (const j of grid.get(`${cx + dx},${cy + dy}`) ?? [])
+          if (i - j >= 3 && Math.hypot(xs[i] - xs[j], ys[i] - ys[j]) < TILE_LEN * 0.6 && !(spike.has(i) && spike.has(j) && i - j <= 6)) out.push([i, j]);
+    const k = `${cx},${cy}`;
+    const g = grid.get(k);
+    if (g) g.push(i);
+    else grid.set(k, [i]);
+  }
+  return out;
 }
 
 function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<number>, opts: { startDir?: Dir }): LanePlan {
@@ -212,6 +300,16 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
         for (const q of grid.get(`${cx + dx},${cy + dy}`) ?? []) if (q < upto - 2 && Math.hypot(x - xs[q], y - ys[q]) < TILE_LEN * 0.6) return true;
     return extra.slice(0, -2).some(([px, py]) => Math.hypot(x - px, y - py) < TILE_LEN * 0.6);
   };
+  // 지나온 타일 바로 옆(1칸 안)도 조금 비싸게 — 틈 없이 붙어 가면 뒤에서 막혀 겹칠 수밖에 없었다
+  const near = (x: number, y: number, upto: number) => {
+    const cx = Math.floor(x / TILE_LEN);
+    const cy = Math.floor(y / TILE_LEN);
+    let c = 0;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (const q of grid.get(`${cx + dx},${cy + dy}`) ?? []) if (q < upto - 4 && Math.hypot(x - xs[q], y - ys[q]) < TILE_LEN * 1.05) c++;
+    return c * NEAR;
+  };
   const lane = (k: number) => LANE_BASE + SWAY[Math.floor(Math.max(0, hitBeats[Math.min(k, hitBeats.length - 1)] ?? 0) / 32) % SWAY.length];
   const turns: number[] = [];
   const pauses: number[] = [];
@@ -224,7 +322,8 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
   const visible = (k: number) => {
     const x = gaps[k] * mults[k];
     if (x <= 2 + 1e-9) return { t: x, p: 0 };
-    const p = 2 * Math.ceil((x - 2) / 2 - 1e-9);
+    // 남는 박은 제자리 공전, 보이는 회전은 곧게(1박)~1.5박 — 360°(2박)로 남기면 지나온 길로 되돌아갔다
+    const p = Math.floor(x - 1 + 1e-9);
     return { t: x - p, p };
   };
   const step = (h: number, t: number, d: Dir, first: boolean) => {
@@ -246,7 +345,7 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
     const lat = Math.abs(-(x - ox) * uy + (y - oy) * ux) / TILE_LEN;
     void k;
     // 앞으로 조금씩 나아가면 덤 (제자리에서 옆으로만 오가지 않게)
-    return Math.max(0, lat - BAND) ** 2 * 2 + Math.max(0, maxProg - prog - 1) * 1.5 - 0.3 * Math.max(-1, Math.min(1, prog - maxProg));
+    return Math.max(0, lat - BAND) ** 2 * 2 + Math.max(0, maxProg - prog - 1) * BACK - 0.3 * Math.max(-1, Math.min(1, prog - maxProg));
   };
   for (let k = 0; k < n; k++) {
     const { t, p } = visible(k);
@@ -272,13 +371,14 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
       continue;
     }
     let best: { d: Dir; a: number; c: number } | null = null;
-    const straight = Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9 || PS.has(k);
+    const straight = Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
     for (const d of straight ? [dir] : [dir, flip(dir)]) {
       const a = step(heading, t, d, k === 0);
       const x = xs[xs.length - 1] + TILE_LEN * Math.cos(rad(a));
       const y = ys[ys.length - 1] + TILE_LEN * Math.sin(rad(a));
-      let c = place(x, y, k) + (d !== dir ? twc(k, lastTw) : 0);
-      if (!PS.has(k) && clash(x, y, xs.length)) c += 1000;
+      let c = place(x, y, k) + near(x, y, xs.length) + (d !== dir ? twc(k, lastTw) : 0);
+      // 바로 부딪히는 것은 앞을 못 보는 것(아래 최대 1200)보다 늘 나쁘게
+      if (!PS.has(k) && clash(x, y, xs.length)) c += 1e5;
       // 몇 칸 앞까지 (방향은 띠 쪽으로 고르며) 막히지 않는지
       let h = a;
       let dd = d;
@@ -286,22 +386,26 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
       let px = x;
       let py = y;
       const sim: [number, number][] = [[x, y]];
-      for (let q = 1; q <= 6 && k + q < n; q++) {
+      // 고를 수 있는 타일 LOOK개까지 (곧은 줄은 고를 게 없어 세지 않는다 — 긴 곧은 줄이 지나온 길을 가로질렀다)
+      let free = 0;
+      for (let q = 1; free <= LOOK && q <= 96 && k + q < n; q++) {
         const v = visible(k + q).t;
+        const st2 = Math.abs(v - 1) < 1e-9 || Math.abs(v - 2) < 1e-9;
+        if (!st2) free++;
         if (gaps[k + q] <= 1e-9) break;
         let ok = false;
         let pick: { a: number; x: number; y: number; d: Dir; s: number } | null = null;
-        for (const d2 of [dd, flip(dd)]) {
+        for (const d2 of st2 ? [dd] : [dd, flip(dd)]) {
           const a2 = step(h, v, d2, false);
           const x2 = px + TILE_LEN * Math.cos(rad(a2));
           const y2 = py + TILE_LEN * Math.sin(rad(a2));
-          if (clash(x2, y2, xs.length + q, sim)) continue;
-          const sc = place(x2, y2, k + q) + (d2 !== dd ? twc(k + q, lt) : 0);
+          if (!PS.has(k + q) && clash(x2, y2, xs.length + q, sim)) continue;
+          const sc = place(x2, y2, k + q) + near(x2, y2, xs.length + q) + (d2 !== dd ? twc(k + q, lt) : 0);
           if (!pick || sc < pick.s) pick = { a: a2, x: x2, y: y2, d: d2, s: sc };
           ok = true;
         }
         if (!ok || !pick) {
-          c += 200 * (7 - q);
+          c += 200 * (LOOK + 2 - free) + 2000 / q;
           break;
         }
         c += pick.s * 0.5;
