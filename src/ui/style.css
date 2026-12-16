@@ -261,3 +261,16 @@ table.rank tr.me td { color: var(--warm); font-weight: 600; }
 .ed-canvas .zoom-ctl .btn.on { background: #34406a; }
 .ed-side .clip-item { display: flex; align-items: center; gap: 4px; padding: 6px 8px; background: var(--panel2); border: 1px solid var(--line); border-radius: 10px; }
 .ed-side .clip-item .clip-name { font-weight: 700; font-size: 13px; overflow-wrap: anywhere; }
+
+/* 타임라인 악기별(음역대) 보기·듣기 */
+.ed-bands { position: absolute; top: 2px; right: 6px; z-index: 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: calc(100% - 60px); font-size: 12px; }
+.ed-bands .btn.small { padding: 2px 8px; font-size: 12px; }
+.ed-bands .btn.on { background: #3a5a8a; }
+.ed-bands-note { color: #ffcf6a; align-self: center; }
+.ed-band { display: inline-flex; align-items: center; gap: 1px; background: rgba(20,22,32,.9); border: 1px solid var(--band); border-radius: 6px; padding: 0 2px; }
+.ed-band.hidden { opacity: .55; }
+.ed-band button { background: none; border: 0; color: #e8ecff; font: inherit; padding: 2px 4px; cursor: pointer; }
+.ed-band .ed-band-name { color: var(--band); }
+.ed-band-btn { background: rgba(20,22,32,.9); border: 1px solid var(--line); border-radius: 5px; color: #e8ecff; font-size: 12px; padding: 2px 6px; cursor: pointer; }
+.ed-band .ed-band-btn.off { opacity: .45; }
+.ed-band .ed-band-btn.on { background: var(--band); color: #111; border-radius: 4px; }

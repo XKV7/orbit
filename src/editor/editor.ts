@@ -73,6 +73,7 @@ import { chartSong, GENRES } from '../audio/chartsong';
 import { encodeWav } from '../audio/songgen';
 import { ACTION_LABEL, defaultAction, EASE_NAMES, SCHEMA, type Field } from './schema';
 import { WaveTimeline } from './waveform';
+import { BANDS, bandGains, parseBandState, type BandState } from '../core/bands';
 
 const KEY_ANGLES: Record<string, number> = {
   KeyD: 0,
@@ -344,6 +345,16 @@ export class EditorScreen implements Screen {
   private sideHidden = loadFlag('orbit.editor.sideHidden', false);
   private rootEl: HTMLElement | null = null;
   private drag: { x: number; y: number; cx: number; cy: number; moved: boolean } | null = null;
+  /** 타임라인 악기별(음역대) 보기·듣기 (기기에 기억) */
+  private bandState: BandState = (() => {
+    try {
+      return parseBandState(localStorage.getItem('orbit.editor.bands'));
+    } catch {
+      return parseBandState(null);
+    }
+  })();
+  private readonly bandBar = h('div', { class: 'ed-bands' });
+  private bandBusy = false;
   private readonly eng = audio();
   private readonly sfx = new Sfx(this.eng);
   private tickFn = () => this.frame();
@@ -1209,7 +1220,7 @@ export class EditorScreen implements Screen {
     const songStart = tile.time - 4 * beat;
     this.eng.cancelScheduled();
     // 곡 시각은 재생 속도와 무관하게 계산되므로 느리게 들어도 박 간격은 원래 곡 기준
-    this.eng.play(buf, songStart, this.level.settings.pitch * this.recSpeed, this.level.settings.volume, 0.1);
+    this.eng.play(buf, songStart, this.level.settings.pitch * this.recSpeed, this.level.settings.volume, 0.1, bandGains(this.bandState));
     for (let k = 4; k >= 1; k--) this.sfx.tick(this.eng.ctxTimeForSong(tile.time - k * beat), k === 1);
     this.markUndo();
     const base = this.recOverwrite && this.sel < this.level.path.length ? truncateAfter(this.level, this.sel) : cloneLevel(this.level);
@@ -1290,7 +1301,7 @@ export class EditorScreen implements Screen {
     const tile = this.chart.tiles[this.sel];
     const songStart = tile.time - (2 * 60) / tile.bpm;
     this.eng.cancelScheduled();
-    this.eng.play(buf, songStart, this.level.settings.pitch, this.level.settings.volume, 0.1);
+    this.eng.play(buf, songStart, this.level.settings.pitch, this.level.settings.volume, 0.1, bandGains(this.bandState));
     const until = songStart + 120;
     for (let i = this.sel; i <= this.chart.finish && this.chart.times[i] < until; i++) {
       if (i > this.sel && this.chart.times[i] === this.chart.times[i - 1]) continue;
@@ -1299,6 +1310,57 @@ export class EditorScreen implements Screen {
     this.previewing = true;
     (document.activeElement as HTMLElement | null)?.blur?.();
     this.renderSide();
+  }
+
+  /** 악기별 보기·듣기 상태를 바꾸고 기억·반영 (재생 중이면 바로 들린다) */
+  private setBands(fn: (st: BandState) => void): void {
+    fn(this.bandState);
+    try {
+      localStorage.setItem('orbit.editor.bands', JSON.stringify(this.bandState));
+    } catch {
+      /* 저장 못 해도 이번엔 그대로 */
+    }
+    this.wave.bands = this.bandState;
+    if (this.previewing || this.recording) this.eng.setBandMix(bandGains(this.bandState));
+    this.renderBands();
+    this.wave.draw();
+  }
+
+  /** 타임라인 오른쪽 위: '악기별' 켜기 + 줄마다 보기·소리·이것만 듣기 */
+  private renderBands(): void {
+    const st = this.bandState;
+    const bar = this.bandBar;
+    bar.replaceChildren();
+    bar.append(
+      h(
+        'button',
+        {
+          class: `btn small${st.split ? ' on' : ''}`,
+          title: '음원을 음역대(대략 악기 묶음)로 나눠 줄마다 보기 — 진짜 악기 분리가 아니라 주파수 대역이라 같은 음역 악기는 섞인다',
+          onclick: () => this.setBands((b) => (b.split = !b.split)),
+        },
+        st.split ? (this.bandBusy ? '악기별 (나누는 중…)' : '악기별 ▾') : '악기별',
+      ),
+    );
+    if (!st.split) {
+      // 접어 둬도 소리를 꺼 둔 게 있으면 알려 준다
+      const g = bandGains(st);
+      if (g) bar.append(h('span', { class: 'ed-bands-note' }, st.solo >= 0 ? `${BANDS[st.solo].name}만 듣는 중` : '꺼 둔 음역 있음'));
+      return;
+    }
+    BANDS.forEach((b, i) => {
+      const silent = st.solo >= 0 ? st.solo !== i : st.mute[i];
+      bar.append(
+        h(
+          'span',
+          { class: `ed-band${st.show[i] ? '' : ' hidden'}`, style: `--band:${b.color}`, title: `${b.name}: ${b.hint}` },
+          h('button', { class: 'ed-band-name', title: '이 줄 보이기/숨기기', onclick: () => this.setBands((x) => (x.show[i] = !x.show[i])) }, (st.show[i] ? '● ' : '○ ') + b.name),
+          h('button', { class: `ed-band-btn${silent ? ' off' : ''}`, title: '소리 켜기/끄기', onclick: () => this.setBands((x) => (x.mute[i] = !x.mute[i])) }, st.mute[i] ? '🔇' : '🔊'),
+          h('button', { class: `ed-band-btn${st.solo === i ? ' on' : ''}`, title: '이것만 듣기 (다시 누르면 풀기)', onclick: () => this.setBands((x) => (x.solo = x.solo === i ? -1 : i)) }, 'S'),
+        ),
+      );
+    });
+    if (bandGains(st)) bar.append(h('button', { class: 'ed-band-btn', title: '모두 듣기', onclick: () => this.setBands((x) => { x.solo = -1; x.mute = x.mute.map(() => false); }) }, '모두'));
   }
 
   private stopPreview(): void {
@@ -1844,7 +1906,13 @@ export class EditorScreen implements Screen {
     this.side = h('div', { class: 'ed-side' });
     // 타임라인 높이: 위 가장자리를 끌어서 (기기에 기억)
     const grip = h('div', { class: 'ed-grip', title: '끌어서 타임라인 높이 조절' });
-    const bottom = h('div', { class: 'ed-bottom' }, grip, this.wave.canvas);
+    const bottom = h('div', { class: 'ed-bottom' }, grip, this.wave.canvas, this.bandBar);
+    this.wave.bands = this.bandState;
+    this.wave.onBandStatus = (busy) => {
+      this.bandBusy = busy;
+      this.renderBands();
+    };
+    this.renderBands();
     const closeMenus = (e: Event) => {
       if (!(e.target as HTMLElement).closest?.('.ed-menu')) for (const p of document.querySelectorAll<HTMLElement>('.editor .menu-pop')) p.hidden = true;
     };

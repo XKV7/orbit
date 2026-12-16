@@ -1,4 +1,6 @@
 import type { Chart } from '../core/chart';
+import { BANDS, BAND_RATE, defaultBandState, type BandState } from '../core/bands';
+import { analyzeBands, type BandData } from '../audio/bands';
 
 const PEAKS_PER_SEC = 200;
 const peakCache = new WeakMap<AudioBuffer, Float32Array>();
@@ -35,6 +37,36 @@ export class WaveTimeline {
   selected = 0;
   playhead: number | null = null;
   onSelect: ((floor: number) => void) | null = null;
+  /** 악기별(음역대) 보기 상태 — 에디터가 넣는다 */
+  bands: BandState = defaultBandState();
+  private bandData: BandData | null = null;
+  private bandFor: AudioBuffer | null = null;
+  private bandBusy = false;
+  /** 대역 나누기 진행 알림 (계산 시작·끝) */
+  onBandStatus: ((busy: boolean) => void) | null = null;
+  private ensureBands(): void {
+    const buf = this.buffer;
+    if (!buf || this.bandFor === buf || this.bandBusy) return;
+    this.bandBusy = true;
+    this.onBandStatus?.(true);
+    analyzeBands(buf)
+      .then((d) => {
+        if (this.buffer === buf) {
+          this.bandData = d;
+          this.bandFor = buf;
+        }
+      })
+      .catch((e) => {
+        console.warn('[ORBIT] 음역대 나누기 실패', e);
+        this.bandFor = buf;
+        this.bandData = null;
+      })
+      .finally(() => {
+        this.bandBusy = false;
+        this.onBandStatus?.(false);
+        this.draw();
+      });
+  }
   private drag: { x: number; c: number; moved: boolean } | null = null;
   private ro: ResizeObserver;
 
@@ -116,8 +148,55 @@ export class WaveTimeline {
       g.fillText(`${s.toFixed(tickStep < 1 ? 1 : 0)}s`, x(s) + 3, 12);
     }
 
+    // 악기별(음역대) 줄: 줄마다 그 대역 파형 + 소리 시작점
+    const lanes = this.bands.split && this.buffer ? BANDS.map((_, i) => i).filter((i) => this.bands.show[i]) : [];
+    if (lanes.length) this.ensureBands();
+    const bd = this.bandFor === this.buffer ? this.bandData : null;
+    if (lanes.length && bd) {
+      const top = 16;
+      const lh = (hgt - top) / lanes.length;
+      lanes.forEach((bi, li) => {
+        const b = BANDS[bi];
+        const y0 = top + li * lh;
+        const ym = y0 + lh / 2;
+        const p = bd.peaks[bi];
+        const sc = bd.scale[bi] > 1e-6 ? bd.scale[bi] : 1;
+        const silent = this.bands.solo >= 0 ? this.bands.solo !== bi : this.bands.mute[bi];
+        if (li > 0) {
+          g.fillStyle = 'rgba(255,255,255,0.08)';
+          g.fillRect(0, y0, w, 1);
+        }
+        g.globalAlpha = silent ? 0.25 : 0.55;
+        g.fillStyle = b.color;
+        const amp = lh / 2 - 2;
+        for (let px = 0; px < w; px++) {
+          const ia = Math.max(0, Math.floor((t0 + (px / w) * this.span) * BAND_RATE));
+          const ib = Math.min(p.length, Math.ceil((t0 + ((px + 1) / w) * this.span) * BAND_RATE));
+          let m = 0;
+          for (let i = ia; i < ib; i++) if (p[i] > m) m = p[i];
+          const v = Math.min(1, m / sc);
+          if (v > 0.01) g.fillRect(px, ym - v * amp, 1, Math.max(1, v * amp * 2));
+        }
+        // 소리 시작점: 줄 아래위 짧은 눈금
+        g.globalAlpha = silent ? 0.35 : 0.95;
+        const on = bd.onsets[bi];
+        for (const t of on) {
+          if (t < t0 || t > t0 + this.span) continue;
+          const xx = x(t);
+          g.fillRect(xx - 1, y0 + 1, 2, Math.min(6, lh / 4));
+          g.fillRect(xx - 1, y0 + lh - 1 - Math.min(6, lh / 4), 2, Math.min(6, lh / 4));
+        }
+        g.globalAlpha = 1;
+        g.fillStyle = b.color;
+        g.fillText(`${b.name}${silent ? ' (꺼짐)' : ''}`, 4, y0 + Math.min(lh - 2, 12));
+      });
+    } else if (lanes.length && this.bandBusy) {
+      g.fillStyle = '#8d94b8';
+      g.fillText('음역대 나누는 중…', 8, hgt - 8);
+    }
+
     // 파형
-    if (this.buffer) {
+    if (this.buffer && !(lanes.length && bd)) {
       const p = peaks(this.buffer);
       g.fillStyle = 'rgba(122, 209, 255, 0.35)';
       const amp = (hgt - 30) / 2;
@@ -130,7 +209,7 @@ export class WaveTimeline {
         for (let i = ia; i < ib; i++) if (p[i] > m) m = p[i];
         if (m > 0) g.fillRect(px, mid - m * amp, 1, Math.max(1, m * amp * 2));
       }
-    } else {
+    } else if (!this.buffer) {
       g.fillStyle = '#8d94b8';
       g.fillText('음원 없음 — 합성 비트 사용', 8, hgt - 8);
     }

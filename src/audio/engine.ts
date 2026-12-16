@@ -8,6 +8,9 @@ import { SmoothClock } from '../core/clock';
  * 입력 판정 시각 = songTime(event.timeStamp) − inputOffset × pitch
  * 렌더 시각 = songTime + visualOffset × pitch
  */
+import { BANDS } from '../core/bands';
+import { bandChain } from './bands';
+
 export class AudioEngine {
   readonly ctx: AudioContext;
   readonly master: GainNode;
@@ -83,7 +86,7 @@ export class AudioEngine {
   /**
    * songStart(곡 기준 초, 음수 가능)부터 재생. lead 초 뒤에 songStart 지점이 들린다.
    */
-  play(buffer: AudioBuffer | null, songStart: number, pitch = 1, volume = 1, lead = 0.1): void {
+  play(buffer: AudioBuffer | null, songStart: number, pitch = 1, volume = 1, lead = 0.1, bands: number[] | null = null): void {
     this.stop();
     this.pitch = pitch;
     const now = this.ctx.currentTime;
@@ -97,12 +100,55 @@ export class AudioEngine {
     src.playbackRate.value = pitch;
     const g = this.ctx.createGain();
     g.gain.value = volume;
-    src.connect(g).connect(this.musicGain);
+    g.connect(this.musicGain);
+    this.source = src;
+    this.sourceGain = g;
+    // 에디터 '악기별 듣기': 대역마다 음량 (play마다 새로 — 게임 재생은 늘 원래 소리)
+    this.bandMix = bands;
+    this.routeBands();
     const when = Math.max(now + lead, this.startCtxTime);
     const offset = Math.max(0, songStart);
     if (offset < buffer.duration) src.start(when, offset);
-    this.source = src;
-    this.sourceGain = g;
+  }
+
+  private bandMix: number[] | null = null;
+  private bandNodes: AudioNode[] = [];
+  /** 지금 재생 중인 음악의 대역별 음량을 바꾼다 (null = 원래 소리). 다음 play까지만. */
+  setBandMix(g: number[] | null): void {
+    if (!this.source) return;
+    this.bandMix = g;
+    this.routeBands();
+  }
+  private routeBands(): void {
+    const src = this.source;
+    const out = this.sourceGain;
+    if (!src || !out) return;
+    try {
+      src.disconnect();
+    } catch {
+      /* 처음 */
+    }
+    for (const n of this.bandNodes) {
+      try {
+        n.disconnect();
+      } catch {
+        /* 무시 */
+      }
+    }
+    this.bandNodes = [];
+    const mix = this.bandMix;
+    if (!mix) {
+      src.connect(out);
+      return;
+    }
+    BANDS.forEach((b, i) => {
+      if (!(mix[i] > 0)) return;
+      const end = bandChain(this.ctx, src, b);
+      const g = this.ctx.createGain();
+      g.gain.value = mix[i];
+      end.connect(g).connect(out);
+      this.bandNodes.push(end, g);
+    });
   }
 
   /** 음악 정지 (피치 다운 효과 옵션). 클럭은 정지 시점에서 멈춘다. */
