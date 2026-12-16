@@ -7,6 +7,7 @@ import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
 import { pickNotes, type PickConfig } from './notepick';
 import type { Action, Dir, LevelData } from './types';
+import { lanePlan } from './laneplan';
 
 /**
  * 음원 → 레벨 자동 생성. 순수 함수.
@@ -117,11 +118,11 @@ const PGU_ANCHORS: [number, number, number, number][] = [
   [30, 14.5, 0.044, 960],
   [35, 15.5, 0.04, 1040],
   [40, 16.5, 0.037, 1100],
-  [41, 18.0, 0.034, 1140],
-  [45, 20.0, 0.031, 1160],
-  [50, 22.5, 0.028, 1400],
-  [55, 27.0, 0.024, 1700],
-  [60, 33.0, 0.02, 1800],
+  [41, 18.0, 0.034, 1300],
+  [45, 20.0, 0.031, 1400],
+  [50, 22.5, 0.028, 1800],
+  [55, 27.0, 0.024, 2200],
+  [60, 33.0, 0.02, 2720],
 ];
 
 /**
@@ -138,7 +139,13 @@ function fillMinOf(g: number): number {
 }
 
 /** PGU 1~60 → 바탕 난이도(격자·꾸미기 수준) + 칠 소리 설정 + 공전 속도 상한 */
-export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>; pick: PickConfig; maxSpin: number } {
+/** 이 초당 타일 목표부터 25ms 간격 소리까지 잡는다 (G5쯤부터 — 40ms면 G10~U4가 초당 10.7타일로 같았다) */
+export let FAST_TPS = 12.5;
+export function setFastTps(v: number): void {
+  FAST_TPS = v;
+}
+
+export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>; pick: PickConfig; maxSpin: number; pseudo: number } {
   const g = Math.max(1, Math.min(60, Math.round(pgu)));
   let i = 0;
   while (i < PGU_ANCHORS.length - 2 && PGU_ANCHORS[i + 1][0] <= g) i++;
@@ -149,9 +156,20 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
+    pick: { npb: 1, tps: lerp(n0, n1) / (1 + pseudoOf(g)), div: g >= 45 ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
     maxSpin: Math.round(lerp(s0, s1)),
+    pseudo: pseudoOf(g),
   };
+}
+
+/**
+ * 의사동타 비율: 사람 맵 29개의 30° 모양 타일 — 초당 8타일 이하 맵은 0~5%, 8~13타일 10~20%, U맵(20타일 넘게) 16~39%.
+ * P는 없음, G1 4% → G20 12%, U1 14% → U20 28%. 초당 타일 목표는 의사동타를 넣은 뒤 기준이라 고를 소리는 그만큼 적게.
+ */
+function pseudoOf(g: number): number {
+  if (g <= 20) return 0;
+  if (g <= 40) return 0.04 + ((g - 21) / 19) * 0.08;
+  return 0.14 + ((g - 41) / 19) * 0.14;
 }
 
 
@@ -898,8 +916,9 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   // 촘촘한 난이도는 작은 소리까지 잡은 onset으로.
   const pc = pg?.pick ?? PICK_CFG[diff as Exclude<AutoDifficulty, 'full'>];
   const dense = pc.tps !== undefined ? pc.tps >= 7 : pc.npb >= 2.5;
-  // 아주 촘촘한 단계(초당 18타일 넘게)는 25ms 간격 소리까지
-  const fast = (pc.tps ?? 0) >= 18;
+  // 촘촘한 단계는 25ms 간격 소리까지
+  // (의사동타를 넣기 전 목표로 판단 — 나눈 목표로 보면 U5가 문턱 아래로 떨어져 G10보다 성겼다)
+  const fast = (pc.tps ?? 0) * (1 + (pg?.pseudo ?? 0)) >= FAST_TPS;
   const pickOnsets = dense ? detectOnsets(samples, sampleRate, { sensitivity: fast ? 0.8 : 0.7, minGap: fast ? 0.025 : 0.04 }) : onsets;
   const smart = pickNotes(pickOnsets, bpm, first, form, songEnd, pc);
   const picked = smart.length >= 16 ? smart : cand.map((p) => p.b);
@@ -927,6 +946,8 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       maxBpm,
       // PGU는 박 단위 최소 간격 대신 초 단위 최소 간격으로만 거른다 (바탕 난이도의 반박·16분 하한이 고른 소리를 버려 U20이 초당 10타일에 머물렀다)
       minBeats: pg ? 1 / 13 : cfg.minBeats,
+      pattern: !!pg,
+      pseudoRate: pg?.pseudo,
       minGapSec: pg ? pc.minGapSec : cfg.minGapSec,
       maxGapBeats,
       style: STYLE_LEVEL[diff],
@@ -942,12 +963,18 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
   let res = build(maxSpin);
   // 촘촘한 PGU 단계: 공전 속도 상한 때문에 연타가 90°·45°로 말려 길이 많이 겹치면 상한을 올려(곧게 펴) 한 번 더 짜고 덜 겹치는 쪽
   if (res && pg) {
-    const ov = (l: LevelData) => overlapsBesidesMultiHits(l.path, l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor));
+    // 의사동타 가시(15°·30° 타일)는 앞 타일 쪽으로 접히는 게 원래 모양이라 동타처럼 뺀다
+    const ov = (l: LevelData) => {
+      const spikes = compileChart(l).tiles.flatMap((t, i) => (t.theta > 1 && t.theta < 31 ? [i] : []));
+      return overlapsBesidesMultiHits(l.path, [...l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor), ...spikes]);
+    };
     let o1 = ov(res.level);
     const okOv = Math.max(4, res.level.path.length * 0.003);
     // 상한을 올려(곧게 펴) 보고, 그래도 많으면 더 올리거나 낮춰(다른 각도로) 본다
     // (P1·P5는 2박 빈칸이 머리핀(360°)이 돼 겹치기도 해서 1.5박까지만 비우는 것도)
-    for (const [k, gap] of [[1.4], [2], [0.75], [1, 1.5]] as [number, number?][]) {
+    // U는 상한이 높아(사람 국사무쌍 1360~2720) 너무 빨리 도는 꺾임이 겹치기도 한다 → 절반까지 낮춰도 본다
+    for (const [k, gap] of [[1.4], [2], [0.75], [0.5], [1, 1.5]] as [number, number?][]) {
+      if (k === 0.5 && maxSpin < 1200) continue;
       if (o1 <= okOv) break;
       const alt = build(Math.round(maxSpin * k), gap);
       const o2 = alt ? ov(alt.level) : Infinity;
@@ -1042,6 +1069,10 @@ export function levelFromHits(
     form?: SongForm;
     /** 빈 곳을 채우기 시작하는 길이 (박, 기본 1.5) */
     maxGapBeats?: number;
+    /** 사람 맵 패턴으로 길 짜기 (PGU): 예전 길보다 많이 겹치지 않으면 패턴 길을 쓴다 */
+    pattern?: boolean;
+    /** 의사동타 비율 (센 소리 중 이만큼을 15°·30° 두 타일로) — 띠 길에서만 */
+    pseudoRate?: number;
   } = {},
 ): AutoResult | null {
   const beat = 60 / bpm;
@@ -1087,7 +1118,20 @@ export function levelFromHits(
   const intervals = hits.map((b, i) => b - (i === 0 ? 0 : hits[i - 1]));
 
   // 원작 맵처럼 꾸며 배치 (동타·트윌·빠른 구간 속도 변경)
-  const st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, opts.maxBpm ?? 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
+  let st = planStyled(intervals, hits, opts.accent ? hits.map((b) => opts.accent!(b)) : null, opts.style ?? 1, intervals.map((_, i) => holdAt.has(i)), bpm, opts.maxBpm ?? 250, opts.form ? sectionMult(opts.form, bpm, hits) : undefined);
+  if ((opts.pattern || PATTERN_MODE === 'force') && PATTERN_MODE !== 'off') {
+    // 띠 따라 길 짜기 (laneplan.ts): 사람 U맵처럼 한 방향 띠 안에서 — 예전 길보다 많이 겹치지 않으면 이것
+    let lp: StyledPlan | null = null;
+    for (const d of ['CW', 'CCW'] as Dir[]) {
+      const pseudo = opts.pseudoRate ? { rate: opts.pseudoRate, acc: hits.map((b) => opts.accent?.(b) ?? 0) } : undefined;
+      const p = lanePlan(intervals, hits, { bpm, maxBpm: opts.maxBpm ?? 250, startDir: d, pseudo });
+      const cand: StyledPlan = { turns: p.turns, pauses: p.pauses, mults: p.mults, twirls: p.twirls, dir: p.dir, holds: p.turns.map(() => false), midspins: p.midspins, path: p.path, overlaps: overlapsBesidesMultiHits(p.path, [...p.midspins, ...p.pseudos]) };
+      if (!lp || cand.overlaps! < lp.overlaps!) lp = cand;
+    }
+    const ovSt = st.overlaps ?? countOverlaps(st.path);
+    if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * 0.003)))) st = lp;
+  }
+
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;
@@ -1357,6 +1401,11 @@ export interface PathPlan {
  */
 /** 자동 채보 길의 큰 방향: 오른쪽(0°)으로 흘러가되 8마디(32박)마다 조금씩 비스듬히 — 사람 맵처럼 강줄기 모양 */
 const STYLE_SWAY = [0, 30, -25, 45, 10, -40, 20, -15];
+/** 시험용: 패턴 길을 늘 쓰기('force') · 쓰지 않기('off') · 보통('auto') */
+let PATTERN_MODE: 'auto' | 'force' | 'off' = 'auto'; // PGU: 띠 길(의사동타 포함)이 예전 길보다 많이 겹치지 않으면 띠 길
+export function setPatternMode(v: 'auto' | 'force' | 'off'): void {
+  PATTERN_MODE = v;
+}
 
 /** 큰 방향에서 벗어나는 비용 (planPath goalWeight) */
 export let GOAL_W = 3;
