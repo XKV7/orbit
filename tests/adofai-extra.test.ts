@@ -54,6 +54,13 @@ describe('원작 이벤트: 홀드·자동 진행·공전 곡선·조건 연출'
     expect(ch.tiles[0].orbitEase).toBeNull();
   });
 
+  it('미드스핀 타일의 홀드도 불러온다 (100% Judgement 81번 타일)', () => {
+    const r = level({ angleData: [0, 0, 999, 180, 180], actions: [{ floor: 2, eventType: 'Hold', duration: 0 }] });
+    expect(r.level.actions).toContainEqual(expect.objectContaining({ floor: 2, type: 'Hold', toNext: true }));
+    expect(r.level.actions).toContainEqual({ floor: 2, type: 'Midspin' });
+    expect(compileChart(r.level).tiles.length).toBe(6);
+  });
+
   it('SetHoldSound는 경고 없이 넘긴다', () => {
     const r = level({ angleData: [0, 0, 0], actions: [{ floor: 1, eventType: 'SetHoldSound', holdStartSound: 'Fuse' }] });
     expect(r.warnings.join(' ')).not.toContain('SetHoldSound');
