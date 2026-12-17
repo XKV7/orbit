@@ -885,8 +885,46 @@ export function songTempo(onsets: { t: number; s: number }[], est: { bpm: number
   return refineTempo(onsets, best.bpm, best.first);
 }
 
+export interface SongTempo {
+  bpm: number;
+  /** 첫 박: 곡에서 소리가 처음 또렷이 나는 곳의 가장 가까운 박 (초, 0 이상) */
+  offset: number;
+  /** 박 격자 위상 (0 ≤ phase < 한 박) */
+  phase: number;
+  /** 0~1: 또렷한 소리가 16분 격자에 맞는 정도 */
+  confidence: number;
+}
+
+/**
+ * 에디터 'BPM · 첫 박 찾기': 자동 채보와 같은 방식(onset → songTempo → refineTempo)으로 BPM·박 위상을 찾고,
+ * 첫 박은 소리가 처음 또렷이 나는 곳(세기 1 이상 onset)의 가장 가까운 박으로.
+ * 예전 estimateTempo(소리 세기 곡선 자기상관)는 사람 맵 26곡 중 BPM을 맞힌 곡이 10곡 남짓이었다
+ * (119.4 ← 159, 150.34 ← 150처럼 소수점이 어긋나 뒤로 갈수록 밀림) — 사람 박 격자 일치 평균 50% → 이 방식 88%.
+ */
+export function findSongTempo(samples: Float32Array, sampleRate: number): SongTempo | null {
+  const onsets = detectOnsets(samples, sampleRate, { sensitivity: 0.55, minGap: 0.05 });
+  const t = songTempo(onsets, estimateTempo(samples, sampleRate));
+  if (!t) return null;
+  const beat = 60 / t.bpm;
+  const firstOn = onsets.find((o) => o.s >= 1)?.t ?? onsets[0]?.t ?? t.first;
+  let k = Math.round((firstOn - t.first) / beat);
+  while (t.first + k * beat < -0.001) k++;
+  const strong = onsets.filter((o) => o.s >= 1.2).map((o) => o.t);
+  const times = strong.length >= 16 ? strong : onsets.map((o) => o.t);
+  // 박 일치: 또렷한 소리가 8분 격자 ±15ms 안에 드는 비율에서 우연히 드는 비율을 뺀 것 (0 = 아무렇게나, 1 = 전부 격자 위)
+  const e8 = beat / 2;
+  const chance = Math.min(1, 0.03 / e8);
+  let inGrid = 0;
+  for (const x of times) {
+    const r = (x - t.first) / e8;
+    if (Math.abs(r - Math.round(r)) * e8 <= 0.015) inGrid++;
+  }
+  const conf = times.length >= 8 && chance < 1 ? Math.max(0, Math.min(1, (inGrid / times.length - chance) / (1 - chance))) : 0;
+  return { bpm: t.bpm, offset: Math.round(Math.max(0, t.first + k * beat) * 1000) / 1000, phase: t.first, confidence: conf };
+}
+
 /** 박 길이·위상을 16분 격자 위 onset들로 회귀해 다듬고, 정박 위상(16분 네 자리)을 소리 세기로 확인한다. */
-export function refineTempo(onsets: { t: number; s: number }[], bpm: number, first: number): { bpm: number; first: number } {
+export function refineTempo(onsets: { t: number; s: number; band?: number }[], bpm: number, first: number): { bpm: number; first: number } {
   let beat = 60 / bpm;
   let f = first;
   // 앞부분부터 창을 넓혀 가며 (처음 BPM이 0.05 틀려도 3분 뒤엔 16분 한 칸 가까이 밀려 다른 격자에 붙는다)
@@ -915,6 +953,22 @@ export function refineTempo(onsets: { t: number; s: number }[], bpm: number, fir
     beat = b * 4;
     f = (sy - b * sx) / sw;
   }
+  // 정수 BPM: 곡은 대개 정수 BPM으로 만든다 — 회귀가 151.958처럼 조금 어긋나면 3분 동안 수십 ms 밀린다.
+  // 가까운 정수(0.35 안)가 곡 전체 격자에 거의 같게(점수 0.01 안) 맞으면 그것으로, 위상은 그 격자에서 다시.
+  {
+    const cur = 60 / beat;
+    const cand = Math.round(cur);
+    if (cand !== cur && Math.abs(cand - cur) <= 0.35 && onsets.length >= 16) {
+      const times = onsets.map((o) => o.t);
+      const a = gridFit(times, cur).score;
+      const g = gridFit(times, cand);
+      if (g.score >= a - 0.01) {
+        beat = 60 / cand;
+        const q16 = beat / 4;
+        f = g.phase + q16 * Math.round((f - g.phase) / q16);
+      }
+    }
+  }
   // 정박: 16분 네 자리 중 소리가 확실히 더 몰리는 자리 (킥·스네어) — 비슷하면 그대로
   const q = beat / 4;
   const acc = [0, 0, 0, 0];
@@ -925,6 +979,15 @@ export function refineTempo(onsets: { t: number; s: number }[], bpm: number, fir
   let j = 0;
   for (let k = 1; k < 4; k++) if (acc[k] > acc[j]) j = k;
   if (acc[j] >= acc[0] * 1.15) f += j * q;
+  // 저음(킥)이 박 사이(반 박 자리)에 두 배 넘게 몰리면 그쪽이 정박 — 하이햇·스네어가 고르게 깔린 곡에서
+  // 반 박 어긋난 격자를 잡던 것 (사람 맵 26곡 중 3곡, 저음 비 2.6~5.9배; 맞게 잡은 곡은 1.6배 아래)
+  const low = [0, 0];
+  for (const o of onsets) {
+    if (o.band !== 0) continue;
+    const g = Math.round((o.t - f) / (beat / 2));
+    if (Math.abs(o.t - (f + (g * beat) / 2)) <= 0.02) low[((g % 2) + 2) % 2] += Math.min(o.s, 4);
+  }
+  if (low[1] > low[0] * 2 && low[1] > 8) f += beat / 2;
   f = ((f % beat) + beat) % beat;
   let out = 60 / beat;
   if (Math.abs(out - Math.round(out)) < 0.012) out = Math.round(out);
