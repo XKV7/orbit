@@ -7,7 +7,7 @@ import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
 import { pickNotes, type PickConfig } from './notepick';
 import type { Action, Dir, LevelData } from './types';
-import { lanePlan } from './laneplan';
+import { COMB_MIN, lanePlan } from './laneplan';
 
 /**
  * 음원 → 레벨 자동 생성. 순수 함수.
@@ -158,10 +158,15 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1), div: g >= DIV12_FROM ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= DIV12_FROM ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21, ...(g >= 21 ? { streamAt: streamAtOf(g) } : {}) },
     maxSpin: Math.round(lerp(s0, s1)),
     pseudo: pseudoOf(g),
   };
+}
+
+/** 연타 구간 문턱 (반 마디 세기 순위): G1 0.85 → G20 0.75, U1 0.75 → U20 0.6 — 높은 단계일수록 넓게 (넓히면 곡 내내 같은 연타) */
+function streamAtOf(g: number): number {
+  return g <= 40 ? 0.85 - ((g - 21) / 19) * 0.1 : 0.75 - ((g - 41) / 19) * 0.15;
 }
 
 /**
@@ -335,6 +340,121 @@ export function overlapsBesidesMultiHits(path: number[], midspins: number[]): nu
     else chains.push([m - 2, m + 1]); // 동타 가시는 두 칸 앞 타일 쪽으로 접힌다
   }
   return countOverlaps(path, (i, j) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b));
+}
+
+/**
+ * 고른 길의 긴 곧은 줄(같은 배율·180°가 COMB_MIN타일 넘게)을 빗(ㄹ) 모양으로 접는다: 약 8타일마다 두 타일을 절반 속도로
+ * (90° + 90° = 되돌아오기). 접는 쪽(그 자리 트윌 여부)은 겹침이 적은 쪽, 겹침이 늘면 그 접기는 하지 않는다.
+ * 사람 G·U맵(BIKE G19)의 연타 모양 — 예전 길은 수백 타일 일직선이 남았다(사용자 '일자').
+ */
+/** 빗 한 줄 = 16타일 안에서 가장 긴 박 단위(½·1·2·4박)마다 접는다 — 접을 때마다 속도 아이콘이 둘이라 너무 자주 접지 않게 */
+export function combPeriod(g: number): number {
+  let P = 0.5;
+  for (const c of [0.5, 1, 2, 4]) if (g > 0 && c / g <= 16 + 1e-9) P = c;
+  return P;
+}
+
+export function combFold(st: StyledPlan, hits: number[]): StyledPlan {
+  const n = st.turns.length;
+  const turns = [...st.turns];
+  const mults = [...st.mults];
+  const tw = new Set(st.twirls);
+  const mids = new Set(st.midspins);
+  const spikes = () => turns.flatMap((t, i) => (t < 0.2 ? [i] : []));
+  // 길이 turns·twirls로 다시 그려지는 계획만 (아니면 손대지 않음)
+  const same = layoutFixed(turns, [...tw], st.dir);
+  if (same.some((a, i) => Math.abs(a - st.path[i]) > 1e-6 && !mids.has(i))) {
+    return st;
+  }
+  const straight = (q: number) => q < n && Math.abs(turns[q] - 1) < 1e-9 && st.pauses[q] === 0 && !st.holds[q];
+  let folds = 0;
+  const before0 = overlapsBesidesMultiHits(st.path, spikes());
+  for (let k = 0; k < n; ) {
+    if (!straight(k)) {
+      k++;
+      continue;
+    }
+    let e = k;
+    while (straight(e)) e++;
+    if (e - k >= COMB_MIN) {
+      const snap = { turns: turns.slice(k, e), mults: mults.slice(k, e), tw: new Set(tw), folds };
+      const g = (hits[k] ?? 0) - (hits[k - 1] ?? 0);
+      const P = combPeriod(g);
+      // 접을 자리 (경계 바로 앞 두 타일, 앞 접기와 4타일 넘게 떨어짐)
+      const spots: number[] = [];
+      let last = k;
+      for (let f = k + 4; f + 3 < e; f++) {
+        const b2 = hits[f + 1] ?? 0;
+        if (g <= 0 || Math.abs(b2 / P - Math.round(b2 / P)) > g / (4 * P) || f - last < 4) continue;
+        spots.push(f);
+        last = f + 2;
+        f += 3;
+      }
+      // 두 번씩 짝지어 접는다: 한 번만 접으면 그 뒤 곡 전체가 거꾸로 가 뒤쪽 길과 부딪혔다.
+      // 접으면 긴 줄이 빗으로 줄어 그 뒤 길 전체가 옮겨지므로, 접는 방식 몇 가지(짝마다 트윌 위치 4가지 · 앞 절반만)를
+      // 곡 전체 겹침으로 비교해 가장 적은 것 — 겹침이 허용치(곡 타일 0.3%)를 넘으면 이 줄은 접지 않는다.
+      const flipTw = (f: number) => (tw.has(f) ? tw.delete(f) : tw.add(f));
+      const restore = () => {
+        for (let q = k; q < e; q++) {
+          turns[q] = snap.turns[q - k];
+          mults[q] = snap.mults[q - k];
+        }
+        tw.clear();
+        for (const x of snap.tw) tw.add(x);
+      };
+      const apply = (c: number, from: number, upto: number) => {
+        restore();
+        let made = 0;
+        for (let i = from; i + 1 < Math.min(upto, spots.length); i += 2) {
+          for (const f of [spots[i], spots[i + 1]]) {
+            turns[f] = turns[f + 1] = 0.5;
+            mults[f] /= 2;
+            mults[f + 1] /= 2;
+          }
+          if (c & 1) flipTw(spots[i]);
+          if (c & 2) flipTw(spots[i + 1]);
+          made += 2;
+        }
+        return made;
+      };
+      const limit = before0 + Math.max(4, Math.floor(n * 0.003));
+      let bestCfg: [number, number, number] | null = null;
+      let bestOv = Infinity;
+      const L = spots.length;
+      const half = 2 * Math.floor(L / 4);
+      const q = 2 * Math.floor(L / 8);
+      // 전부 · 앞 절반 · 뒤 절반 · 가운데 — 같은 겹침이면 많이 접는 쪽(앞에 둔 것)
+      for (const [a, b] of [[0, L], [0, half], [half, L], [q, L - q]] as [number, number][])
+        for (let c = 0; c < 4; c++) {
+          if (!apply(c, a, b)) continue;
+          const ov = overlapsBesidesMultiHits(layoutFixed(turns, [...tw], st.dir), spikes());
+          if (ov > limit) continue;
+          // 남은 가장 긴 곧은 줄 (20타일 ≈ 겹침 1)
+          let run = 0;
+          let longest = 0;
+          for (let q2 = k; q2 < e; q2++) {
+            run = Math.abs(turns[q2] - 1) < 1e-9 ? run + 1 : 0;
+            longest = Math.max(longest, run);
+          }
+          const sc = ov + longest / 20;
+          if (sc < bestOv) {
+            bestOv = sc;
+            bestCfg = [c, a, b];
+          }
+        }
+      if (bestCfg) {
+        folds += apply(bestCfg[0], bestCfg[1], bestCfg[2]);
+      } else restore();
+    }
+    k = e;
+  }
+  if (!folds) return st;
+  const twirls = [...tw].sort((a, b) => a - b);
+  const path = layoutFixed(turns, twirls, st.dir);
+  const after = overlapsBesidesMultiHits(path, spikes());
+  // 둘레만 보고 접어서 멀리 있는 길과 겹친 경우: 곡 전체로 봐서 많이 늘었으면 접기를 하지 않는다
+  if (after > before0 + Math.max(4, Math.floor(n * 0.003))) return st;
+  return { ...st, turns, mults, twirls, path, overlaps: after };
 }
 
 /** 정해진 회전 박·Twirl 위치로 경로 계산. */
@@ -991,7 +1111,7 @@ export function autoChart(samples: Float32Array, sampleRate: number, opts: AutoO
       return overlapsBesidesMultiHits(l.path, [...l.actions.filter((a) => a.type === 'Midspin').map((a) => a.floor), ...spikes]);
     };
     let o1 = ov(res.level);
-    const okOv = Math.max(4, res.level.path.length * (pg.pseudo ? 0.1 : 0.003));
+    const okOv = Math.max(4, res.level.path.length * 0.003);
     // 상한을 올려(곧게 펴) 보고, 그래도 많으면 더 올리거나 낮춰(다른 각도로) 본다
     // (P1·P5는 2박 빈칸이 머리핀(360°)이 돼 겹치기도 해서 1.5박까지만 비우는 것도)
     // U는 상한이 높아(사람 국사무쌍 1360~2720) 너무 빨리 도는 꺾임이 겹치기도 한다 → 절반까지 낮춰도 본다
@@ -1169,10 +1289,13 @@ export function levelFromHits(
     const ovSt = st.overlaps ?? countOverlaps(st.path);
     // G·U(의사동타가 있는 단계)는 사람 맵도 지나온 길을 가로지르는 곳이 꽤 있다(TUF 무지개 테두리 맵: 3칸 넘게 떨어진 타일이 겹치는 곳
     // 100타일당 7~16) → 타일의 10%까지는 띠 길을 쓴다. P는 예전처럼 거의 안 겹치게.
-    const slack = opts.pseudoRate ? 0.1 : 0.003;
+    // (#169에선 G·U에 타일 10%까지 허용했다가 꼬인 길이 그대로 나왔다(사용자 '전체적으로 별로') → 다시 거의 안 겹치게)
+    const slack = 0.003;
     if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * slack)))) st = lp;
   }
 
+  // 빗 접기: 고른 길에 남은 긴 곧은 줄(일자 연타)을 반 마디·1박마다 접는다 (겹침이 늘지 않는 접기만)
+  if (opts.pattern && COMB_MIN > 0) st = combFold(st, hits);
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;

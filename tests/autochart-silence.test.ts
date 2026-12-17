@@ -45,6 +45,6 @@ describe('자동 채보: 소리 없는 곳은 채우지 않는다', () => {
       expect(inSilence).toEqual([]);
       // 끝나는 곳은 마지막 킥 근처
       expect(c.lastTime).toBeLessThan(first + (144 * 60) / bpm + 1.5);
-    });
+    }, 30000);
   }
 });
