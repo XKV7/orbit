@@ -31,6 +31,7 @@ import { VisualTimeline } from '../core/timeline';
 import { tapTempo, type TempoEstimate } from '../core/tempo';
 import { ALL_RECORD_EVENTS, autoChart, decorateLevel, findSongTempo, FX_TYPES, planRecording, quantizeRecord, type RecordAllow } from '../core/autochart';
 import { toMono } from '../audio/mono';
+import { mixBands } from '../audio/bands';
 import type { Action, ActionType, LevelData } from '../core/types';
 import { settings } from '../game/settings';
 import { library } from '../levels/library';
@@ -1324,6 +1325,7 @@ export class EditorScreen implements Screen {
     this.wave.bands = this.bandState;
     if (this.previewing || this.recording) this.eng.setBandMix(bandGains(this.bandState));
     this.renderBands();
+    this.renderSide();
     this.wave.draw();
   }
 
@@ -1457,11 +1459,33 @@ export class EditorScreen implements Screen {
     if (ask && this.level.path.length > 4 && !(await confirmBox('타일 자동 생성', '지금 있는 타일과 이벤트를 모두 바꿉니다. (실행 취소로 되돌릴 수 있습니다)', '생성'))) return;
     const s = this.level.settings;
     const title = this.level.meta.title === '제목 없음' ? s.songFile.replace(/\.[^.]+$/, '') : this.level.meta.title;
-    const r = autoChart(toMono(buf), buf.sampleRate, {
+    // 악기별에서 꺼 둔 음역(🔊 끔·S 이것만 듣기)은 빼고 만든다. 박(BPM·첫 박)은 킥이 중요해서 원래 소리 전체로 찾는다.
+    const gains = bandGains(this.bandState);
+    let samples = toMono(buf);
+    let rate = buf.sampleRate;
+    let tempo: { bpm: number; offset: number } | null = this.autoUseCurrent ? { bpm: s.bpm, offset: s.offset } : null;
+    let without = '';
+    if (gains) {
+      const busy = statusToast('꺼 둔 음역을 빼는 중…');
+      try {
+        if (!tempo) {
+          const t = findSongTempo(samples, rate);
+          if (t) tempo = { bpm: t.bpm, offset: t.offset };
+        }
+        samples = await mixBands(buf, gains);
+        rate = 22050;
+        without = BANDS.filter((_, i) => !(gains[i] > 0)).map((b) => b.name).join('·');
+      } catch (e) {
+        console.warn('[ORBIT] 음역 빼기 실패 — 원래 소리로 만듦', e);
+      } finally {
+        busy.close();
+      }
+    }
+    const r = autoChart(samples, rate, {
       pgu: this.autoDiff,
       title,
       songFile: s.songFile,
-      ...(this.autoUseCurrent ? { bpm: s.bpm, offset: s.offset } : {}),
+      ...(tempo ? tempo : {}),
       effects: this.autoFx,
     });
     if (!r) {
@@ -1484,7 +1508,7 @@ export class EditorScreen implements Screen {
     this.estimateMsg = `자동 생성: ${r.bpm} BPM · 타일 ${r.tiles}개`;
     this.commit(lv, 0);
     this.centerOn(0, 0.6);
-    toast(`타일 ${r.tiles}개를 만들었습니다 — Space로 플레이테스트`, 3500);
+    toast(`타일 ${r.tiles}개를 만들었습니다${without ? ` (${without} 빼고)` : ''} — Space로 플레이테스트`, 3500);
   }
 
   private musicSection(): HTMLElement {
@@ -1529,6 +1553,12 @@ export class EditorScreen implements Screen {
             })(),
             h('button', { class: 'btn small cool', disabled: !hasSong, onclick: () => void this.generate() }, '생성'),
           ),
+          (() => {
+            const g = bandGains(this.bandState);
+            if (!g) return null;
+            const off = BANDS.filter((_, i) => !(g[i] > 0)).map((b) => b.name).join('·');
+            return h('span', { class: 'dim', style: 'font-size:12px' }, `악기별에서 꺼 둔 ${off}은(는) 빼고 만들어요 (박은 원래 소리로 찾음)`);
+          })(),
           h(
             'label',
             { class: 'row dim', style: 'font-size:12px' },
