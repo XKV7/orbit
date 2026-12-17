@@ -1752,9 +1752,10 @@ export class EditorScreen implements Screen {
       this.wave.buffer = buf;
       this.wave.draw();
       this.estimate = null;
-      if (this.level.path.length <= 4 && this.level.actions.length === 0) {
-        this.generate(false);
-      } else this.runEstimate();
+      // 음원을 넣어도 타일은 자동으로 만들지 않는다 — '생성'을 눌렀을 때만 (사용자: 직접 맵을 만들려는데 바로 채보가 깔렸다).
+      // BPM·첫 박만 찾아 두고, 빈 레벨이면 어떻게 하는지 알려 준다.
+      this.runEstimate();
+      if (this.level.path.length <= 4 && this.level.actions.length === 0) toast("음원을 넣었어요. '음악' 탭에서 BPM·첫 박을 맞추고, 자동 채보가 필요하면 '생성'을 누르세요.", 5000);
     } catch {
       await alertBox('음원을 읽을 수 없습니다', [decodeErrorMessage(f.name)]);
     }
