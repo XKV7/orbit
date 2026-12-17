@@ -1,26 +1,15 @@
 import type { Chart } from '../core/chart';
-import { BANDS, BAND_RATE, defaultBandState, type BandState } from '../core/bands';
+import { BANDS, BAND_RATE, defaultBandState, peaksOf, type BandState } from '../core/bands';
 import { analyzeBands, type BandData } from '../audio/bands';
 
 const PEAKS_PER_SEC = 200;
 const peakCache = new WeakMap<AudioBuffer, Float32Array>();
 
-/** 버퍼 → |최대값| 피크 배열 (초당 200개). */
+/** 버퍼 → |최대값| 피크 배열 (초당 200개, 칸 i = i/200초부터 — 칸 경계는 `binRange`로 정확히). */
 export function peaks(buf: AudioBuffer): Float32Array {
   let p = peakCache.get(buf);
   if (p) return p;
-  const ch = buf.getChannelData(0);
-  const step = Math.max(1, Math.floor(buf.sampleRate / PEAKS_PER_SEC));
-  p = new Float32Array(Math.ceil(ch.length / step));
-  for (let i = 0; i < p.length; i++) {
-    let m = 0;
-    const end = Math.min(ch.length, (i + 1) * step);
-    for (let j = i * step; j < end; j++) {
-      const v = Math.abs(ch[j]);
-      if (v > m) m = v;
-    }
-    p[i] = m;
-  }
+  p = peaksOf(buf.getChannelData(0), buf.sampleRate, PEAKS_PER_SEC);
   peakCache.set(buf, p);
   return p;
 }

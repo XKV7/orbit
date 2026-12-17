@@ -1368,6 +1368,14 @@ export class EditorScreen implements Screen {
   private previewUntil = 0;
   private previewLast = NaN;
   /** 미리 듣기 타격음: 지금 곡 시각 3초 앞까지 예약 */
+  /**
+   * 지금 귀에 들리는 곡 시각: 출력 지연(기기 오프셋 — 블루투스면 0.2초쯤)만큼 늦고, 화면 미세값만큼 당김.
+   * 게임 화면과 같은 규칙 (game.ts 렌더 시각). 예전엔 재생 위치 선이 들리는 소리보다 그만큼 앞서 갔다.
+   */
+  private heardTime(): number {
+    return this.eng.songTime() + ((settings.visualOffset - deviceOffsetMs()) / 1000) * this.eng.currentPitch;
+  }
+
   private schedulePreviewHits(): void {
     if (!this.previewing) return;
     const horizon = Math.min(this.previewUntil, this.eng.songTime() + 3);
@@ -2929,7 +2937,7 @@ export class EditorScreen implements Screen {
     stage.frame(0, 0);
     if (this.previewing) {
       this.schedulePreviewHits();
-      this.wave.playhead = this.eng.songTime();
+      this.wave.playhead = this.heardTime();
       this.wave.focus(this.wave.playhead);
       this.wave.draw();
       // 재생 위치의 타일을 따라 선택 표시
@@ -2943,7 +2951,7 @@ export class EditorScreen implements Screen {
       }
       this.recBadge.textContent = '▶ 박 확인 중 — Esc 또는 Space로 정지';
     } else if (this.recording) {
-      this.wave.playhead = this.eng.songTime();
+      this.wave.playhead = this.heardTime();
       this.wave.focus(this.wave.playhead);
       this.wave.draw();
       this.recBadge.textContent = `● 녹화 중 — 박에 맞춰 아무 키 · Esc 중지 (${this.recording.presses.length})`;
