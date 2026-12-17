@@ -53,3 +53,24 @@ export async function analyzeBands(buf: AudioBuffer): Promise<BandData> {
   }
   return { peaks, scale: peaks.map((p) => robustMax(p)), onsets };
 }
+
+/**
+ * 음역대별 음량(bandGains)대로 섞은 모노 소리 (표본율 sr) — 자동 채보를 꺼 둔 음역 없이 만들 때.
+ * 켜진 대역마다 같은 필터(bandChain)를 거쳐 더한다 (재생할 때 들리는 소리와 같다).
+ */
+export async function mixBands(buf: AudioBuffer, gains: number[], sr = 22050): Promise<Float32Array> {
+  const len = Math.max(1, Math.ceil(buf.duration * sr));
+  const off = new OfflineAudioContext(1, len, sr);
+  BANDS.forEach((b, i) => {
+    if (!(gains[i] > 0)) return;
+    const src = off.createBufferSource();
+    src.buffer = buf;
+    const g = off.createGain();
+    g.gain.value = gains[i];
+    bandChain(off, src, b).connect(g);
+    g.connect(off.destination);
+    src.start();
+  });
+  const out = await off.startRendering();
+  return out.getChannelData(0);
+}
