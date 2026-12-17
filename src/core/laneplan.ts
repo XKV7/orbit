@@ -199,6 +199,8 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   // 2.2) 빗 모양 접기: 긴 곧은 줄(같은 배율·180°)에서 반 마디 경계 바로 앞 두 타일을 절반 속도로 (90° + 90° = 되돌아오기)
   const foldA = new Set<number>();
   const foldB = new Set<number>();
+  /** 빗으로 접은 연타 구간 — 의사동타(30°+150°)를 넣으면 줄이 120° 꺾여 다른 줄과 겹쳤다 */
+  const combRuns: [number, number][] = [];
   if (COMB_MIN > 0) {
     const st = (q: number) => q < n && gaps[q] > 1e-9 && Math.abs(gaps[q] * mults[q] - 1) < 1e-9;
     for (let k = 0; k < n; ) {
@@ -207,15 +209,20 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
         continue;
       }
       let e = k;
-      while (st(e) && mults[e] === mults[k] && Math.abs(gaps[e] - gaps[k]) < 1e-9) e++;
+      while (st(e)) e++;
       if (e - k >= COMB_MIN) {
+        combRuns.push([k, e]);
         const g = gaps[k];
+        // 한 줄 = 16타일 안 (접을 때마다 속도 아이콘이 둘 — 사람 BIKE는 8타일이지만 아이콘이 너무 많아진다)
+        let P = 0.5;
+        for (const c of [0.5, 1, 2, 4]) if (g > 0 && c / g <= 16 + 1e-9) P = c;
         let last = k;
         for (let f = k + 4; f + 3 < e; f++) {
-          // f, f+1이 반 마디(2박) 경계 바로 앞 두 타일 (경계는 f+2번 타일이 치는 박)
-          const b2 = hitBeats[f + 2] ?? 0;
-          if (Math.abs(b2 / 2 - Math.round(b2 / 2)) > g / 4 || f - last < 4) continue;
-          mults[f] = mults[f + 1] = mults[k] / 2;
+          // f, f+1이 접는 경계 바로 앞 두 타일 (경계는 f+2번 타일이 치는 박)
+          const b2 = hitBeats[f + 1] ?? 0;
+          if (Math.abs(b2 / P - Math.round(b2 / P)) > g / (4 * P) || f - last < 4) continue;
+          mults[f] /= 2;
+          mults[f + 1] /= 2;
           foldA.add(f);
           foldB.add(f + 1);
           last = f + 2;
@@ -229,7 +236,7 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   //      센 소리 뒤에 거의 동시(45ms 안)인 타일 하나를 끼우고, 다음 간격에서 그만큼 뺀다 (곡 시각 그대로).
   // 겹친 곳은 그 근처 의사동타를 빼고 다시 (최대 4번)
   const banned = new Set<number>();
-  for (const f of foldA) for (let q = f - 1; q <= f + 2; q++) banned.add(q);
+  for (const [a, b] of combRuns) for (let q = a - 1; q <= b; q++) banned.add(q);
   let best: LanePlan | null = null;
   let bestOv = Infinity;
   for (let round = 0; round < 4; round++) {

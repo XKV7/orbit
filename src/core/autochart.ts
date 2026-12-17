@@ -7,7 +7,7 @@ import { autoEffects, paletteFrom } from './autofx';
 import { analyzeForm, type SongForm } from './songform';
 import { pickNotes, type PickConfig } from './notepick';
 import type { Action, Dir, LevelData } from './types';
-import { lanePlan } from './laneplan';
+import { COMB_MIN, lanePlan } from './laneplan';
 
 /**
  * 음원 → 레벨 자동 생성. 순수 함수.
@@ -158,10 +158,15 @@ export function pguConfig(pgu: number): { base: Exclude<AutoDifficulty, 'full'>;
   const base = g <= 8 ? 'easy' : g <= 17 ? 'normal' : g <= 27 ? 'hard' : g <= 37 ? 'expert' : 'master';
   return {
     base,
-    pick: { npb: 1, tps: lerp(n0, n1), div: g >= DIV12_FROM ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21 },
+    pick: { npb: 1, tps: lerp(n0, n1), div: g >= DIV12_FROM ? 12 : g >= 21 ? 8 : g >= 8 ? 4 : 2, triplets: g >= 10, ...(g < 28 ? { tripletRate: 0.02 } : {}), minGapSec: lerp(m0, m1), fillMin: fillMinOf(g), looseAt: g >= 21, ...(g >= 21 ? { streamAt: streamAtOf(g) } : {}) },
     maxSpin: Math.round(lerp(s0, s1)),
     pseudo: pseudoOf(g),
   };
+}
+
+/** 연타 구간 문턱 (반 마디 세기 순위): G1 0.85 → G20 0.75, U1 0.75 → U20 0.6 — 높은 단계일수록 넓게 (넓히면 곡 내내 같은 연타) */
+function streamAtOf(g: number): number {
+  return g <= 40 ? 0.85 - ((g - 21) / 19) * 0.1 : 0.75 - ((g - 41) / 19) * 0.15;
 }
 
 /**
@@ -335,6 +340,112 @@ export function overlapsBesidesMultiHits(path: number[], midspins: number[]): nu
     else chains.push([m - 2, m + 1]); // 동타 가시는 두 칸 앞 타일 쪽으로 접힌다
   }
   return countOverlaps(path, (i, j) => chains.some(([a, b]) => i >= a && i <= b && j >= a && j <= b));
+}
+
+/**
+ * 고른 길의 긴 곧은 줄(같은 배율·180°가 COMB_MIN타일 넘게)을 빗(ㄹ) 모양으로 접는다: 약 8타일마다 두 타일을 절반 속도로
+ * (90° + 90° = 되돌아오기). 접는 쪽(그 자리 트윌 여부)은 겹침이 적은 쪽, 겹침이 늘면 그 접기는 하지 않는다.
+ * 사람 G·U맵(BIKE G19)의 연타 모양 — 예전 길은 수백 타일 일직선이 남았다(사용자 '일자').
+ */
+/** 빗 한 줄 = 16타일 안에서 가장 긴 박 단위(½·1·2·4박)마다 접는다 — 접을 때마다 속도 아이콘이 둘이라 너무 자주 접지 않게 */
+export function combPeriod(g: number): number {
+  let P = 0.5;
+  for (const c of [0.5, 1, 2, 4]) if (g > 0 && c / g <= 16 + 1e-9) P = c;
+  return P;
+}
+
+export function combFold(st: StyledPlan, hits: number[]): StyledPlan {
+  const n = st.turns.length;
+  const turns = [...st.turns];
+  const mults = [...st.mults];
+  const tw = new Set(st.twirls);
+  const mids = new Set(st.midspins);
+  const spikes = () => turns.flatMap((t, i) => (t < 0.2 ? [i] : []));
+  // 길이 turns·twirls로 다시 그려지는 계획만 (아니면 손대지 않음)
+  const same = layoutFixed(turns, [...tw], st.dir);
+  if (same.some((a, i) => Math.abs(a - st.path[i]) > 1e-6 && !mids.has(i))) {
+    return st;
+  }
+  // 접을 자리 둘레(앞뒤 200타일)만 본다 — 곡 전체를 접기 후보마다 세면 곡 하나에 몇 분 걸렸다
+  const score = (f: number) => {
+    const lo = Math.max(0, f - 200);
+    const hi = Math.min(n, f + 200);
+    const p = layoutFixed(turns, [...tw], st.dir).slice(lo, hi);
+    return overlapsBesidesMultiHits(p, spikes().filter((i) => i >= lo && i < hi).map((i) => i - lo));
+  };
+  let cur = 0;
+  const straight = (q: number) => q < n && Math.abs(turns[q] - 1) < 1e-9 && st.pauses[q] === 0 && !st.holds[q];
+  let folds = 0;
+  let budget = Math.max(4, Math.floor(n * 0.003));
+  const before = overlapsBesidesMultiHits(st.path, spikes());
+  for (let k = 0; k < n; ) {
+    if (!straight(k)) {
+      k++;
+      continue;
+    }
+    let e = k;
+    while (straight(e)) e++;
+    if (e - k >= COMB_MIN) {
+      const snap = { turns: turns.slice(k, e), mults: mults.slice(k, e), tw: new Set(tw), folds };
+      const g = (hits[k] ?? 0) - (hits[k - 1] ?? 0);
+      const P = combPeriod(g);
+      let last = k;
+      for (let f = k + 4; f + 3 < e; f++) {
+        const b2 = hits[f + 1] ?? 0;
+        if (g <= 0 || Math.abs(b2 / P - Math.round(b2 / P)) > g / (4 * P) || f - last < 4) continue;
+        const m0 = mults[f];
+        const m1 = mults[f + 1];
+        cur = score(f);
+        turns[f] = turns[f + 1] = 0.5;
+        mults[f] = m0 / 2;
+        mults[f + 1] = m1 / 2;
+        let best = Infinity;
+        let bestTw = false;
+        for (const flipHere of [false, true]) {
+          if (flipHere) tw.has(f) ? tw.delete(f) : tw.add(f);
+          const sc = score(f);
+          if (sc < best) {
+            best = sc;
+            bestTw = flipHere;
+          }
+          if (flipHere) tw.has(f) ? tw.delete(f) : tw.add(f);
+        }
+        // 겹침이 조금(곡 전체 타일의 0.3%까지) 느는 접기는 받아들인다 — 안 접으면 수백 타일 일자가 남았다
+        if (best <= cur || (best - cur <= 2 && budget >= best - cur)) {
+          budget -= Math.max(0, best - cur);
+          if (bestTw) tw.has(f) ? tw.delete(f) : tw.add(f);
+          folds++;
+          last = f + 2;
+          f += 3;
+        } else {
+          turns[f] = turns[f + 1] = 1;
+          mults[f] = m0;
+          mults[f + 1] = m1;
+        }
+      }
+      // 이 줄을 접어서 곡 전체 겹침이 허용치를 넘으면 이 줄만 되돌린다 (둘레 200타일만 봐서 멀리 있는 길과 겹치기도 했다)
+      if (folds > snap.folds) {
+        const now = overlapsBesidesMultiHits(layoutFixed(turns, [...tw], st.dir), spikes());
+        if (now > before + Math.max(4, Math.floor(n * 0.003))) {
+          for (let q = k; q < e; q++) {
+            turns[q] = snap.turns[q - k];
+            mults[q] = snap.mults[q - k];
+          }
+          tw.clear();
+          for (const x of snap.tw) tw.add(x);
+          folds = snap.folds;
+        }
+      }
+    }
+    k = e;
+  }
+  if (!folds) return st;
+  const twirls = [...tw].sort((a, b) => a - b);
+  const path = layoutFixed(turns, twirls, st.dir);
+  const after = overlapsBesidesMultiHits(path, spikes());
+  // 둘레만 보고 접어서 멀리 있는 길과 겹친 경우: 곡 전체로 봐서 많이 늘었으면 접기를 하지 않는다
+  if (after > before + Math.max(4, Math.floor(n * 0.003))) return st;
+  return { ...st, turns, mults, twirls, path, overlaps: after };
 }
 
 /** 정해진 회전 박·Twirl 위치로 경로 계산. */
@@ -1174,6 +1285,8 @@ export function levelFromHits(
     if (lp && (PATTERN_MODE === 'force' || lp.overlaps! <= ovSt + Math.max(3, Math.ceil(intervals.length * slack)))) st = lp;
   }
 
+  // 빗 접기: 고른 길에 남은 긴 곧은 줄(일자 연타)을 반 마디·1박마다 접는다 (겹침이 늘지 않는 접기만)
+  if (opts.pattern && COMB_MIN > 0) st = combFold(st, hits);
   const lay = { path: st.path, twirls: st.twirls, dir: st.dir };
   const actions = styledActions(st, bpm);
   const n = lay.path.length + 1;
