@@ -28,8 +28,8 @@ import {
 import { ACTION_TYPES, cloneLevel, emptyLevel, serializeLevel, validateLevel } from '../core/level';
 import { normDeg, TILE_LEN } from '../core/math';
 import { VisualTimeline } from '../core/timeline';
-import { estimateTempo, tapTempo, type TempoEstimate } from '../core/tempo';
-import { ALL_RECORD_EVENTS, autoChart, decorateLevel, FX_TYPES, planRecording, quantizeRecord, type RecordAllow } from '../core/autochart';
+import { tapTempo, type TempoEstimate } from '../core/tempo';
+import { ALL_RECORD_EVENTS, autoChart, decorateLevel, findSongTempo, FX_TYPES, planRecording, quantizeRecord, type RecordAllow } from '../core/autochart';
 import { toMono } from '../audio/mono';
 import type { Action, ActionType, LevelData } from '../core/types';
 import { settings } from '../game/settings';
@@ -1406,23 +1406,28 @@ export class EditorScreen implements Screen {
       this.renderSide();
       return;
     }
-    const r = estimateTempo(toMono(buf), buf.sampleRate);
-    this.estimate = r;
-    this.estimateMsg = r
-      ? `추정: ${r.bpm} BPM · 첫 박 ${r.offset.toFixed(3)}s · 신뢰도 ${Math.round(r.confidence * 100)}%`
-      : '박을 찾지 못했습니다 (너무 짧거나 조용한 음원).';
+    this.estimate = null;
+    this.estimateMsg = 'BPM · 첫 박 찾는 중…';
     this.renderSide();
+    // 긴 곡은 1~2초 걸린다 — 안내를 먼저 그리고 계산
+    setTimeout(() => {
+      if (this.pkg.buffer !== buf) return;
+      const r = findSongTempo(toMono(buf), buf.sampleRate);
+      this.estimate = r ? { bpm: r.bpm, offset: r.offset, confidence: r.confidence } : null;
+      this.estimateMsg = r
+        ? `추정: ${r.bpm} BPM · 첫 박 ${r.offset.toFixed(3)}초 (소리가 처음 나는 박). 박이 너무 빠르거나 느리면 ×2·×½, 첫 박이 이르면 '+1박'으로 옮기세요.`
+        : '박을 찾지 못했습니다 (너무 짧거나 조용한 음원).';
+      this.renderSide();
+    }, 30);
   }
 
   private applyTempo(bpm: number, offset?: number): void {
     const lv = cloneLevel(this.level);
     lv.settings.bpm = bpm;
     if (offset !== undefined) {
-      // 카운트다운이 들어갈 여유: 첫 박을 1초 이후로
-      const beat = 60 / bpm;
-      let off = offset;
-      while (off < 1) off += beat;
-      lv.settings.offset = Math.round(off * 1000) / 1000;
+      // 첫 박 = 0번 타일 시각 (원작 offset과 같다 — 사람 맵도 소리가 처음 나는 박에 둔다).
+      // 예전엔 카운트다운 자리를 둔다고 1초 뒤로 밀었는데, 게임은 곡 앞(음수 시각)부터 재생해 카운트다운을 넣으므로 필요 없다.
+      lv.settings.offset = Math.round(Math.max(0, offset) * 1000) / 1000;
     }
     this.commit(lv);
   }
@@ -1557,7 +1562,16 @@ export class EditorScreen implements Screen {
               'div',
               { class: 'col', style: 'gap:6px' },
               h('span', { class: 'dim' }, this.estimateMsg),
-              est ? h('button', { class: 'btn small cool', onclick: () => this.applyTempo(est.bpm, est.offset) }, '적용') : null,
+              est
+                ? h(
+                    'div',
+                    { class: 'row' },
+                    h('button', { class: 'btn small cool', onclick: () => this.applyTempo(est.bpm, est.offset) }, '적용'),
+                    // 같은 곡도 맵마다 BPM을 두 배·절반으로 잡는다 (사람 맵: 159 곡을 317.85로, 195 곡을 97.5로) — 첫 박은 그대로
+                    h('button', { class: 'btn small', title: '박을 두 배로 (빠른 곡을 촘촘하게)', onclick: () => this.applyTempo(Math.round(est.bpm * 2000) / 1000, est.offset) }, `×2 (${Math.round(est.bpm * 2 * 100) / 100})`),
+                    h('button', { class: 'btn small', title: '박을 절반으로', onclick: () => this.applyTempo(Math.round(est.bpm * 500) / 1000, est.offset) }, `×½ (${Math.round(est.bpm * 50) / 100})`),
+                  )
+                : null,
             )
           : null,
         h('label', null, '탭 템포'),
