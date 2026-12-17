@@ -30,6 +30,12 @@ export interface PickConfig {
   fillMin?: number;
   /** 따라가는 레이어가 아닌 작은 소리 자리도 칠 자리로 (G·U — 채우기 대신 곡의 실제 소리로 밀도를 올린다) */
   looseAt?: boolean;
+  /**
+   * 연타 구간: 반 마디 세기 순위가 이 값 이상이고 소리가 있는 박은 16분 자리를 모두 친다 (G·U, 없으면 안 함).
+   * 사람 G·U맵(BIKE G19: 16분 연타 곧은 줄을 반 마디씩 접은 빗 모양)은 센 곳을 연타로 채운다 — 곡에서 잡힌 소리만 치면
+   * 사람의 1/3~1/2 밀도였다. 긴 연타는 길 짜기의 빗 접기(laneplan COMB)가 모양을 낸다.
+   */
+  streamAt?: number;
   /** 셋잇단(1/3박)도 */
   triplets: boolean;
   /**
@@ -135,6 +141,7 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
   const fill = cfg.fillMin ?? 1;
   let best: number[] = [];
   let bestErr = Infinity;
+  let prevRate = 0;
   for (let i = 0; i < 7; i++) {
     const res = pickOnce(onsets, bpm, first, form, songEnd, { ...cfg, npb }, fill);
     const rate = res.length / dur;
@@ -145,7 +152,11 @@ export function pickNotes(onsets: PickOnset[], bpm: number, first: number, form:
     }
     if (rate >= want * 0.92 && rate <= want * 1.1) break;
     const k = want / Math.max(rate, 0.05);
+    // (연타 구간을 넓혀 목표를 채우면 곡 대부분이 같은 간격 연타 한 가지가 됐다 — 연타는 센 구간에만)
     npb *= Math.max(0.6, Math.min(2.2, k));
+    // 한 박 목표를 올려도 더 늘지 않으면(곡의 소리를 다 잡음) 그만
+    if (rate - prevRate < want * 0.01 && i > 0) break;
+    prevRate = rate;
     // 모자라도 빈 자리 채우기는 조금만 느슨하게 — 예전엔 문턱을 0.12까지 낮춰 소리 없는 자리까지 메워, U20이 곡 내내
     // 같은 1/12박 일자 연타(간격 99%가 한 가지, 1152타일 직선)가 됐다(사용자). 곡에 소리가 없으면 목표보다 성겨도 된다.
 
@@ -272,6 +283,9 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
   let last = -Infinity;
   const light = cfg.triplets && cfg.tripletRate !== undefined;
   let tripHits = 0;
+  /** 이어 친 연타 박 수 · 연타 뒤 쉬는 박 수 */
+  let streamRun = 0;
+  let streamRest = 0;
   /** 조금만 모드에서 지금 셋잇단을 더 넣어도 되나 (지금까지 친 타일 대비 비율) */
   const tripBudget = () => !light || tripHits + 3 <= (cfg.tripletRate ?? 0) * out.length + 1;
   for (let m = 0; barStart + m * 4 < nBeats; m++) {
@@ -358,6 +372,47 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
             continue;
           }
         }
+        // 연타 구간: 센 반 마디는 16분(가장 촘촘한 4분할) 자리를 모두
+        // 연타 단위: 목표 초당 타일(약간 넘게)에 가장 가까운 4·8분할 (105 BPM 곡의 U단계는 32분 — 16분만으로는 초당 7타일에 막혔다)
+        let streamL = 0;
+        if (cfg.div >= 4) {
+          const goal = (cfg.tps ?? 0) * 1.15;
+          let bestD = Infinity;
+          for (const L of [4, 8]) {
+            if (!LEVELS.includes(L)) continue;
+            const d = Math.abs(Math.log((L * bpm) / 60 / Math.max(1, goal)));
+            if (d < bestD) {
+              bestD = d;
+              streamL = L;
+            }
+          }
+        }
+        // 연타는 8박까지 잇고 2박은 쉰다 (사람 맵 같은 간격 연타 최장 중앙값 약 45타일 — 끝없이 이으면 '기관총' 채보)
+        let resting = streamRest > 0;
+        if (resting) streamRest -= 2;
+        if (!resting && streamRun >= 8) {
+          // 8박 연타 뒤 이 반 마디(2박)는 쉰다
+          streamRun = 0;
+          resting = true;
+        }
+        const canStream = !resting;
+        if (cfg.streamAt !== undefined && streamL && pr >= cfg.streamAt && canStream) {
+          streamRun += 2;
+          for (let u0 = h0; u0 < h0 + 2; u0++) {
+            // 그 박에 소리가 하나도 없으면(쉼) 연타하지 않는다
+            const any = Array.from({ length: streamL }, (_, i) => i / streamL).some((d) => !!at(u0 + d) || ok(slots.get((b0 + u0 + d).toFixed(4))));
+            if (!any) continue;
+            for (let i = 0; i < streamL; i++) {
+              const r = u0 + i / streamL;
+              if (canAdd(r, true)) chosen.push(r);
+            }
+            nAll += streamL;
+          }
+          prevL = streamL;
+          sameBeats = 0;
+          continue;
+        }
+        if (!resting) streamRun = 0;
         for (let u0 = h0; u0 < h0 + 2; u0++) {
           const posOf = (c: number) => (c >= 1 ? Array.from({ length: Math.round(c) }, (_, i) => u0 + i / c) : u0 === h0 ? [u0] : []);
           let L = LEVELS[LEVELS.length - 1];
@@ -367,6 +422,8 @@ function pickOnce(onsets: PickOnset[], bpm: number, first: number, form: SongFor
             const have = pos.filter((r) => at(r)).length;
             // 목표보다 자리가 많아도 실제 소리 수가 목표 안이면 그 단위로 (빈 자리는 채우지 않음)
             if (have > wantB * 1.3 + 1e-6 && c !== LEVELS[LEVELS.length - 1] && !(light && c === 3)) continue;
+            // 연타 뒤 쉬는 박은 연타보다 성기게 (같은 간격이 끝없이 이어지지 않게)
+            if (resting && streamL && c >= streamL / 2 && c !== LEVELS[LEVELS.length - 1]) continue;
             const cv = pos.length ? have / pos.length : 0;
             // 셋잇단은 셋잇단 자리(1/3·2/3)가 둘 다 있고 16분 자리(1/4·3/4)엔 소리가 없어야 (16분 연타의 흔들림이 셋잇단으로 잡히곤 했다)
             const tripOk =

@@ -81,6 +81,15 @@ export let PSEUDO_REST = 0.8;
 export let HARD_BPM = 2800;
 /** 상한을 넘는 배율에서 곧지 않은 타일 하나의 비용 */
 export let OVER_CAP = 5;
+/**
+ * 빗(ㄹ) 모양: 곧은 줄이 이만큼(타일) 넘게 이어지면 반 마디마다 접는다 (0 = 안 접음).
+ * 사람 G·U맵(BIKE G19 30~45초)은 16분 연타를 곧은 줄 한 줄(반 마디)씩 놓고, 끝의 두 타일을 절반 속도로 90°+90° 꺾어
+ * 되돌아오며 쌓는다 — 예전엔 긴 곧은 줄이 멀리 뻗어 지나온 길을 가로지르거나 120° 물결로 말렸다.
+ */
+export let COMB_MIN = 12;
+export function setComb(v: number): void {
+  COMB_MIN = v;
+}
 export function setLaneTune(t: { turn90?: number; twirl?: number; band?: number; stair?: number; hard?: number; look?: number; back?: number; near?: number; rest?: number; trip?: boolean }): void {
   if (t.stair !== undefined) STAIR = t.stair;
   if (t.look !== undefined) LOOK = t.look;
@@ -187,10 +196,47 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
     for (let k = phrases[i][0]; k < phrases[i][1]; k++) mults[k] = cands[j];
     j = back[i][j] >= 0 ? back[i][j] : j;
   }
+  // 2.2) 빗 모양 접기: 긴 곧은 줄(같은 배율·180°)에서 반 마디 경계 바로 앞 두 타일을 절반 속도로 (90° + 90° = 되돌아오기)
+  const foldA = new Set<number>();
+  const foldB = new Set<number>();
+  /** 빗으로 접은 연타 구간 — 의사동타(30°+150°)를 넣으면 줄이 120° 꺾여 다른 줄과 겹쳤다 */
+  const combRuns: [number, number][] = [];
+  if (COMB_MIN > 0) {
+    const st = (q: number) => q < n && gaps[q] > 1e-9 && Math.abs(gaps[q] * mults[q] - 1) < 1e-9;
+    for (let k = 0; k < n; ) {
+      if (!st(k)) {
+        k++;
+        continue;
+      }
+      let e = k;
+      while (st(e)) e++;
+      if (e - k >= COMB_MIN) {
+        combRuns.push([k, e]);
+        const g = gaps[k];
+        // 한 줄 = 16타일 안 (접을 때마다 속도 아이콘이 둘 — 사람 BIKE는 8타일이지만 아이콘이 너무 많아진다)
+        let P = 0.5;
+        for (const c of [0.5, 1, 2, 4]) if (g > 0 && c / g <= 16 + 1e-9) P = c;
+        let last = k;
+        for (let f = k + 4; f + 3 < e; f++) {
+          // f, f+1이 접는 경계 바로 앞 두 타일 (경계는 f+2번 타일이 치는 박)
+          const b2 = hitBeats[f + 1] ?? 0;
+          if (Math.abs(b2 / P - Math.round(b2 / P)) > g / (4 * P) || f - last < 4) continue;
+          mults[f] /= 2;
+          mults[f + 1] /= 2;
+          foldA.add(f);
+          foldB.add(f + 1);
+          last = f + 2;
+          f += 3;
+        }
+      }
+      k = e;
+    }
+  }
   // 2.5) 의사동타 (사람 U맵: 화음·센 소리를 15°·30° 가시 두 타일로 — 국사무쌍 30° 모양 39%, Phantigma 27%).
   //      센 소리 뒤에 거의 동시(45ms 안)인 타일 하나를 끼우고, 다음 간격에서 그만큼 뺀다 (곡 시각 그대로).
   // 겹친 곳은 그 근처 의사동타를 빼고 다시 (최대 4번)
   const banned = new Set<number>();
+  for (const [a, b] of combRuns) for (let q = a - 1; q <= b; q++) banned.add(q);
   let best: LanePlan | null = null;
   let bestOv = Infinity;
   for (let round = 0; round < 4; round++) {
@@ -237,6 +283,7 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
   const M: number[] = [];
   const HB: number[] = [];
   const PS = new Set<number>();
+  const FB = new Set<number>();
   const O: number[] = [];
   let carry = 0;
   // 동타(간격 0)도 미드스핀 대신 가시(의사동타)로 — 미드스핀은 앞 타일 자리로 되돌아가 뒤 길이 지나온 타일과 겹쳤다
@@ -259,6 +306,7 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
         continue;
       }
     }
+    if (foldB.has(k)) FB.add(G.length);
     G.push(gaps[k] - carry);
     M.push(mults[k]);
     HB.push(hitBeats[k]);
@@ -274,7 +322,7 @@ export function lanePlan(gaps: number[], hitBeats: number[], opts: { bpm: number
       carry = d;
     }
   }
-  return { plan: place3(G, M, HB, PS, opts), orig: O };
+  return { plan: place3(G, M, HB, PS, opts, FB), orig: O };
   }
 }
 
@@ -305,7 +353,7 @@ function overlapPairs(path: number[], pseudos: number[], mids: number[]): [numbe
   return out;
 }
 
-function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<number>, opts: { startDir?: Dir }): LanePlan {
+function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<number>, opts: { startDir?: Dir }, FB: Set<number> = new Set()): LanePlan {
   const n = gaps.length;
   // 3) 방향 고르기
   const xs: number[] = [0];
@@ -398,7 +446,8 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
     }
     let best: { d: Dir; a: number; c: number } | null = null;
     const straight = Math.abs(t - 1) < 1e-9 || Math.abs(t - 2) < 1e-9;
-    for (const d of straight ? [dir] : [dir, flip(dir)]) {
+    // 빗 접기 둘째 타일은 회전 방향 그대로 (90° + 90° 같은 쪽 = 되돌아오기)
+    for (const d of straight || FB.has(k) ? [dir] : [dir, flip(dir)]) {
       const a = step(heading, t, d, k === 0);
       const x = xs[xs.length - 1] + TILE_LEN * Math.cos(rad(a));
       const y = ys[ys.length - 1] + TILE_LEN * Math.sin(rad(a));
@@ -421,7 +470,7 @@ function place3(gaps: number[], mults: number[], hitBeats: number[], PS: Set<num
         if (gaps[k + q] <= 1e-9) break;
         let ok = false;
         let pick: { a: number; x: number; y: number; d: Dir; s: number } | null = null;
-        for (const d2 of st2 ? [dd] : [dd, flip(dd)]) {
+        for (const d2 of st2 || FB.has(k + q) ? [dd] : [dd, flip(dd)]) {
           const a2 = step(h, v, d2, false);
           const x2 = px + TILE_LEN * Math.cos(rad(a2));
           const y2 = py + TILE_LEN * Math.sin(rad(a2));
