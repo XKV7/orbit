@@ -13,13 +13,15 @@ export interface BandDef {
   lo: number;
   hi: number;
   color: string;
+  /** 소리 시작점을 찾을 때 음량을 재는 창 (초) — 낮은 소리일수록 한 번 떨리는 데 오래 걸려 길게 */
+  win: number;
 }
 
 export const BANDS: BandDef[] = [
-  { name: '저음', hint: '킥·베이스', lo: 0, hi: 150, color: '#ff6b6b' },
-  { name: '중저음', hint: '스네어 몸통·보컬·피아노', lo: 150, hi: 800, color: '#ffb84d' },
-  { name: '중고음', hint: '리드·신스·스네어 소리', lo: 800, hi: 4000, color: '#5ee08a' },
-  { name: '고음', hint: '하이햇·심벌', lo: 4000, hi: 0, color: '#6cc6ff' },
+  { name: '저음', hint: '킥·베이스', lo: 0, hi: 150, color: '#ff6b6b', win: 0.025 },
+  { name: '중저음', hint: '스네어 몸통·보컬·피아노', lo: 150, hi: 800, color: '#ffb84d', win: 0.012 },
+  { name: '중고음', hint: '리드·신스·스네어 소리', lo: 800, hi: 4000, color: '#5ee08a', win: 0.006 },
+  { name: '고음', hint: '하이햇·심벌', lo: 4000, hi: 0, color: '#6cc6ff', win: 0.004 },
 ];
 
 /** 피크 배열 초당 개수 (파형과 같음) */
@@ -68,14 +70,22 @@ export function bandGains(st: BandState): number[] | null {
   return st.mute.map((m) => (m ? 0 : 1));
 }
 
-/** 표본 → |최대값| 피크 (초당 rate개) */
+/**
+ * 칸 i가 덮는 표본 [a, b): 칸 경계를 초 단위로 정확히 (i / rate초).
+ * 예전엔 칸 폭을 floor(표본율 / rate)로 잘라 22050·44100Hz에서 칸이 조금 짧았고(110 = 200.45칸/초),
+ * 곡 뒤로 갈수록 파형·소리 시작점이 늦게 그려졌다 (1분에 약 0.14초, 3분이면 0.4초).
+ */
+export function binRange(i: number, sampleRate: number, rate: number, len: number): [number, number] {
+  return [Math.min(len, Math.round((i * sampleRate) / rate)), Math.min(len, Math.round(((i + 1) * sampleRate) / rate))];
+}
+
+/** 표본 → |최대값| 피크 (초당 rate개, 칸 i = i/rate초부터) */
 export function peaksOf(samples: Float32Array, sampleRate: number, rate = BAND_RATE): Float32Array {
-  const step = Math.max(1, Math.floor(sampleRate / rate));
-  const p = new Float32Array(Math.ceil(samples.length / step));
+  const p = new Float32Array(Math.ceil((samples.length * rate) / sampleRate));
   for (let i = 0; i < p.length; i++) {
     let m = 0;
-    const end = Math.min(samples.length, (i + 1) * step);
-    for (let j = i * step; j < end; j++) {
+    const [a, end] = binRange(i, sampleRate, rate, samples.length);
+    for (let j = a; j < end; j++) {
       const v = samples[j] < 0 ? -samples[j] : samples[j];
       if (v > m) m = v;
     }
@@ -92,30 +102,59 @@ export function robustMax(p: Float32Array): number {
 }
 
 /**
- * 소리 시작점 (초): 피크 곡선이 앞보다 크게 오른 곳.
- * 오른 양이 주변 0.5초 평균의 1.6배 + 전체 크기의 4%를 넘고, 앞뒤 30ms 안에서 가장 크며, 앞 시작점과 60ms 넘게 떨어진 곳.
+ * 소리 시작점을 찾을 음량 곡선: 칸(초당 rate개)마다 그 칸 끝까지 win초 동안의 제곱 평균(RMS).
+ * 파형 그리기용 피크(5ms 안 최대값)는 낮은 소리에서 칸마다 크게 출렁여(60Hz 한 번 떨림 = 16ms)
+ * 소리 시작점이 아무 데나 잡혔다 — 떨림 한 번 이상을 평균해 고르게.
  */
-export function onsetsOf(p: Float32Array, rate = BAND_RATE): number[] {
-  const n = p.length;
+export function envelopeOf(samples: Float32Array, sampleRate: number, win: number, rate = BAND_RATE): Float32Array {
+  const wn = Math.max(1, Math.round(win * sampleRate));
+  const n = Math.ceil((samples.length * rate) / sampleRate);
+  const cum = new Float64Array(samples.length + 1);
+  for (let i = 0; i < samples.length; i++) cum[i + 1] = cum[i] + samples[i] * samples[i];
+  const e = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const b = binRange(i, sampleRate, rate, samples.length)[1];
+    const a = Math.max(0, b - wn);
+    e[i] = b > a ? Math.sqrt((cum[b] - cum[a]) / (b - a)) : 0;
+  }
+  return e;
+}
+
+/** 대역마다 오름을 재는 칸 수: 음량 창 길이만큼 (최소 2칸 = 10ms) */
+export function onsetSpan(b: BandDef, rate = BAND_RATE): number {
+  return Math.max(2, Math.round(b.win * rate));
+}
+
+/**
+ * 소리 시작점 (초): 음량 곡선(envelopeOf)을 로그로 눌러(작은 소리의 시작도 보이게) span칸(기본 10ms — 천천히 커지는 저음은 더 길게) 동안 크게 오른 곳.
+ * 오른 양이 앞뒤 0.25초 평균의 1.5배 + 0.2(약 1.2배 커짐)를 넘고, 앞뒤 40ms 안에서 가장 크며, 앞 시작점과 70ms 넘게 떨어진 곳.
+ * 자리는 가장 크게 오른 칸이 아니라 오르기 시작한 칸 (바닥에서 이번 오름의 15%를 넘은 첫 칸).
+ */
+export function onsetsOf(env: Float32Array, rate = BAND_RATE, span = 2): number[] {
+  const n = env.length;
   if (n < 4) return [];
+  const top = robustMax(env);
+  if (top <= 0) return [];
+  const c = new Float32Array(n);
+  for (let i = 0; i < n; i++) c[i] = Math.log(1 + (200 * env[i]) / top);
   const flux = new Float32Array(n);
-  for (let i = 2; i < n; i++) flux[i] = Math.max(0, p[i] - Math.max(p[i - 1], p[i - 2]) * 0.98, p[i] - p[i - 2]);
-  const top = robustMax(p);
+  for (let i = span; i < n; i++) flux[i] = Math.max(0, c[i] - c[i - span]);
   const w = Math.round(rate * 0.25);
-  const near = Math.max(1, Math.round(rate * 0.03));
-  const gap = Math.round(rate * 0.06);
-  // 앞뒤 평균은 누적합으로
+  const near = Math.max(1, Math.round(rate * 0.04));
+  const gap = Math.round(rate * 0.07);
+  const back = Math.round(rate * 0.05);
   const cum = new Float64Array(n + 1);
   for (let i = 0; i < n; i++) cum[i + 1] = cum[i] + flux[i];
   const out: number[] = [];
   let last = -Infinity;
+  let lastK = -1;
   for (let i = 2; i < n; i++) {
     const f = flux[i];
-    if (f <= 0) continue;
+    if (f <= 0 || env[i] < 0.06 * top) continue; // 거의 안 들리는 소리(줄 높이의 6% 아래)는 빼기 — 조용한 인트로에 점이 가득했다
     const a = Math.max(0, i - w);
     const b = Math.min(n, i + w + 1);
     const mean = (cum[b] - cum[a]) / (b - a);
-    if (f < 1.6 * mean + 0.04 * top) continue;
+    if (f < 1.5 * mean + 0.2) continue;
     let peak = true;
     for (let k = Math.max(0, i - near); k <= Math.min(n - 1, i + near); k++) {
       if (flux[k] > f || (flux[k] === f && k < i)) {
@@ -124,8 +163,16 @@ export function onsetsOf(p: Float32Array, rate = BAND_RATE): number[] {
       }
     }
     if (!peak || i - last < gap) continue;
-    out.push(i / rate);
+    // 오르기 시작한 칸까지 되짚기
+    const lo = Math.max(lastK + 1, i - back);
+    let base = c[i];
+    for (let k = lo; k <= i; k++) if (c[k] < base) base = c[k];
+    const lim = base + 0.15 * (c[i] - base);
+    let k = i;
+    while (k > lo && c[k - 1] > lim) k--;
+    out.push(k / rate);
     last = i;
+    lastK = k;
   }
   return out;
 }

@@ -1,4 +1,4 @@
-import { BANDS, BAND_RATE, onsetsOf, peaksOf, robustMax, type BandDef } from '../core/bands';
+import { BANDS, BAND_RATE, envelopeOf, onsetSpan, onsetsOf, peaksOf, robustMax, type BandDef } from '../core/bands';
 
 /**
  * 대역 필터 잇기: input → (고역 통과 ×2) → (저역 통과 ×2) → 돌려준 노드.
@@ -39,6 +39,7 @@ export async function analyzeBands(buf: AudioBuffer): Promise<BandData> {
   const sr = 22050;
   const len = Math.max(1, Math.ceil(buf.duration * sr));
   const peaks: Float32Array[] = [];
+  const onsets: number[][] = [];
   for (const b of BANDS) {
     const off = new OfflineAudioContext(1, len, sr);
     const src = off.createBufferSource();
@@ -46,7 +47,9 @@ export async function analyzeBands(buf: AudioBuffer): Promise<BandData> {
     bandChain(off, src, b).connect(off.destination);
     src.start();
     const out = await off.startRendering();
-    peaks.push(peaksOf(out.getChannelData(0), sr, BAND_RATE));
+    const ch = out.getChannelData(0);
+    peaks.push(peaksOf(ch, sr, BAND_RATE));
+    onsets.push(onsetsOf(envelopeOf(ch, sr, b.win, BAND_RATE), BAND_RATE, onsetSpan(b)));
   }
-  return { peaks, scale: peaks.map((p) => robustMax(p)), onsets: peaks.map((p) => onsetsOf(p, BAND_RATE)) };
+  return { peaks, scale: peaks.map((p) => robustMax(p)), onsets };
 }
