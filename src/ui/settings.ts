@@ -149,7 +149,7 @@ export class SettingsScreen implements Screen {
             h('label', null, '원작 화면 비율 고정'),
             h('label', { class: 'row' }, toggle('lockAspect'), h('span', { class: 'dim' }, '원작 맵은 원작 모니터 화면(16:9)과 똑같은 범위만 보이게 — 남는 곳은 검은 띠, 작아질 수 있음')),
             h('label', null, '플레이 중 전체 화면'),
-            h('label', { class: 'row' }, toggle('fullscreen'), h('span', { class: 'dim' }, '휴대폰·태블릿에서 플레이할 때 주소창과 아래 버튼을 숨겨 화면을 꽉 채움')),
+            h('label', { class: 'row' }, toggle('fullscreen'), h('span', { class: 'dim' }, '휴대폰·태블릿에서 플레이할 때 화면을 꽉 채우고, 키보드 단축키(Ctrl+W 등)가 게임을 끄지 않게 잠금 — 나가기는 Esc 길게')),
             h('label', null, '보이는 범위'),
             h('label', { class: 'row' }, range, h('span', { class: 'dim' }, '원작의 화면 배율처럼 — 화면이 너무 확대돼 보이면 125~160%로 (기기마다 따로 저장)')),
             h('label', null, '그래픽 품질'),

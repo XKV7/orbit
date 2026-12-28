@@ -2,6 +2,7 @@ import { done, step } from '../diag';
 import { JUDGE_LABEL, type Judgment } from '../core/judge';
 import { Game, type GameHud, type GameResult, type LiveStats } from '../game/game';
 import { fmtTime, HitMeter } from './hitmeter';
+import { guardPlay } from './playguard';
 import { settings, submitBest } from '../game/settings';
 import { offsetNudger, offsetSuggestion } from './offsetUi';
 import type { OffsetHint } from '../core/offset';
@@ -54,6 +55,7 @@ export class PlayScreen implements Screen, GameHud {
   private lastStats = '';
   /** 판정 계기판 (설정 '판정 계기판') */
   private meter: HitMeter | null = null;
+  private unguard: (() => void) | null = null;
 
   constructor(
     private readonly pkg: LevelPackage,
@@ -62,15 +64,8 @@ export class PlayScreen implements Screen, GameHud {
 
   async enter(root: HTMLElement): Promise<void> {
     this.root = root;
-    // 휴대폰: 주소창·아래 버튼을 숨겨 게임 화면을 폰에 꽉 채운다 (시작 버튼을 누른 직후라 허용된다)
-    if (settings.fullscreen && matchMedia('(pointer: coarse)').matches && document.documentElement.requestFullscreen) {
-      const goFull = () => {
-        if (!document.fullscreenElement) document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
-      };
-      goFull();
-      // 브라우저가 막으면 (누른 지 오래됨 등) 첫 터치 때 다시
-      root.addEventListener('pointerdown', goFull, { once: true, capture: true });
-    }
+    // 터치 기기: 주소창·아래 버튼을 숨겨 화면을 꽉 채우고(키 잠금도 이때만 된다), 탭 닫기·뒤로 가기로 게임이 날아가지 않게
+    this.unguard = guardPlay({ fullscreen: settings.fullscreen, onBack: () => this.game?.pause() });
     root.className = 'passthrough';
     this.prog = h('div');
     this.acc = h('div', { class: 'acc' }, '100.00%');
@@ -161,6 +156,8 @@ export class PlayScreen implements Screen, GameHud {
   }
 
   exit(): void {
+    this.unguard?.();
+    this.unguard = null;
     done();
     this.meter?.destroy();
     this.meter = null;
