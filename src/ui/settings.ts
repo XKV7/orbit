@@ -83,8 +83,8 @@ export class SettingsScreen implements Screen {
           saveSettings();
         },
       },
-      h('option', { value: 'auto' }, '자동 (추천) — 느려지면 알아서 낮춤'),
-      h('option', { value: 'high' }, '높음 — 늘 최고 화질'),
+      h('option', { value: 'auto' }, '자동 (추천) — 60fps가 되도록 알아서 낮춤'),
+      h('option', { value: 'high' }, '높음 — 늘 최고 화질 (느린 기기는 끊김)'),
       h('option', { value: 'medium' }, '보통 — 화면 해상도 조금 낮춤'),
       h('option', { value: 'low' }, '낮음 — 렉이 심할 때: 해상도 낮춤 + 빛 번짐·잡음 끔'),
     );

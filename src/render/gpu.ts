@@ -16,3 +16,36 @@ export function markLowGpu(): void {
     /* 무시 */
   }
 }
+
+// ── 레벨마다 이 기기에서 끊기지 않던 화질 단계 (다음에 칠 때 처음부터 그 단계로 — 매번 처음 몇 초씩 끊기지 않게) ──
+const PERF_KEY = 'orbit.perf.v1';
+interface PerfMem {
+  /** 화질 단계 */
+  q: number;
+  /** 고주사율 화면을 절반으로 그렸는지 */
+  half: boolean;
+  at: number;
+}
+function perfAll(): Record<string, PerfMem> {
+  try {
+    const v = JSON.parse(localStorage.getItem(PERF_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Record<string, PerfMem>) : {};
+  } catch {
+    return {};
+  }
+}
+/** 이 레벨의 지난 화질 (두 주 안). 처음 보는 레벨이면 null */
+export function loadPerf(id: string): PerfMem | null {
+  const m = perfAll()[id];
+  return m && Number.isFinite(m.q) && Date.now() - m.at < 14 * 24 * 3600 * 1000 ? m : null;
+}
+export function savePerf(id: string, q: number, half: boolean): void {
+  try {
+    const all = perfAll();
+    all[id] = { q, half, at: Date.now() };
+    const keep = Object.entries(all).sort((a, b) => b[1].at - a[1].at).slice(0, 80);
+    localStorage.setItem(PERF_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    /* 저장 못 하면 다음에 다시 잰다 */
+  }
+}

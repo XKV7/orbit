@@ -1,7 +1,7 @@
 // 프레임 성능 측정: 자동 플레이로 곡 시각 <초>부터 8초 동안 한 프레임의 계산·그리기 시간(ms)을 잰다.
 //   npx vite preview --port 4175 --strictPort   (먼저 npm run build, 백그라운드로)
 //   node scripts/perf.mjs <레벨.zip|.adofai> <초> [CPU 느리게 배율=4] [포트=4175] [prof]
-// ORBIT_GFX=low|medium|high: 그래픽 품질 설정 (ORBIT_QUALITY를 같이 주면 그 단계가 이긴다).
+// ORBIT_GFX=low|medium|high: 그래픽 품질 설정, ORBIT_QUALITY=0~5: 단계 고정 (ORBIT_QUALITY를 같이 주면 그 단계가 이긴다).
 // prof를 붙이면 JS 함수별 자기 시간 상위 22개도 출력 (CDP 샘플링 프로파일러).
 // 같은 방법으로 바꾸기 전 빌드(다른 포트)와 비교할 것. 그리기 시간은 소프트웨어 GPU라 실제 기기와 다르다.
 import { loadPlaywright, CHROME_ARGS, openAndPlay, waitSongTime } from './lib.mjs';

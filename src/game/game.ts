@@ -9,7 +9,7 @@ import { deviceOffsetMs } from '../audio/device';
 import { audio } from '../audio/engine';
 import { Sfx } from '../audio/sfx';
 import { fileUrl, findFile, loadPackageAudio, type LevelPackage } from '../levels/package';
-import { DecorationView } from '../render/decorations';
+import { DecorationView, installInvertBlend, type ViewBox } from '../render/decorations';
 import { imageSize } from '../render/imagesize';
 import { FxView } from '../render/fx';
 import { ScreenFx } from '../render/screenfx';
@@ -318,12 +318,17 @@ export class Game {
     stage.screenLayer.addChild(this.screenFx.weather);
     // 뒤 버퍼(화면을 한 번 더 옮겨 그림)는 섞기 모드 장식을 쓰는 레벨에서만
     stage.setBackBuffer((this.chart.level.decorations ?? []).some((d) => d.blend === 'overlay' || d.blend === 'soft-light' || d.blend === 'difference'));
+    installInvertBlend(stage.app.renderer);
     this.warmShaders();
     // 카메라가 따라가는 행성 위치 (월드, y 위쪽) — '직전 위치 기준' 카메라가 지금 중심을 계산할 때 쓴다
     this.timeline.playerPos = () => ({ x: this.camPivot.x, y: -this.camPivot.y });
     this.input.onEscape = () => this.togglePause();
     this.input.attach();
     document.addEventListener('visibilitychange', this.visHandler);
+    // 파일을 다시 불러오면 id가 바뀌므로 제목·작곡가·타일 수로 기억한다
+    const meta = this.chart.level.meta;
+    stage.beginPlay(`${meta.title}|${meta.artist ?? ''}|${this.chart.tiles.length}`, settings.graphics);
+    this.playing = true;
     stage.app.ticker.add(this.tickerFn);
     this.eng.setMusicVolume(settings.musicVolume);
     this.eng.setSfxVolume(settings.sfxVolume);
@@ -366,7 +371,8 @@ export class Game {
       box.filters = [];
     };
     try {
-      const lite = settings.reduceEffects || settings.graphics === 'low';
+      // 자동 화질이 도중에 효과를 끌 수 있으니 켠 것·끈 것 둘 다 (그 순간 컴파일하느라 멈칫하지 않게)
+      const lites = settings.reduceEffects || settings.graphics === 'low' ? [true] : settings.graphics === 'auto' ? [false, true] : [false];
       const tl = new VisualTimeline(this.chart);
       const glow = this.chart.level.settings.glow ?? 1;
       // 훑을 시각: 연출 이벤트마다(시작 직후·중간) + 0.25초 간격
@@ -381,18 +387,20 @@ export class Game {
         last = t;
         tl.update(t);
         const scroll: [number, number] = [tl.screenScroll[0] * t, tl.screenScroll[1] * t];
-        draw(this.screenFx.worldFilters(tl.bloom, lite, glow));
-        draw(this.screenFx.filters(tl.filters, tl.bloom, t, lite, { x: 0, y: 0 }, { tile: tl.screenTile, scroll }));
-        if (this.backFx) {
-          const bm = new Map<string, FilterState>();
-          for (const [k, v] of tl.filters) if (k.startsWith('bg:')) bm.set(k.slice(3), v);
-          if (bm.size) draw(this.backFx.filters(bm, { intensity: 0, threshold: 1, color: 0xffffff }, t, lite));
+        for (const lite of lites) {
+          draw(this.screenFx.worldFilters(tl.bloom, lite, glow));
+          draw(this.screenFx.filters(tl.filters, tl.bloom, t, lite, { x: 0, y: 0 }, { tile: tl.screenTile, scroll }));
+          if (this.backFx) {
+            const bm = new Map<string, FilterState>();
+            for (const [k, v] of tl.filters) if (k.startsWith('bg:')) bm.set(k.slice(3), v);
+            if (bm.size) draw(this.backFx.filters(bm, { intensity: 0, threshold: 1, color: 0xffffff }, t, lite));
+          }
         }
         if (performance.now() - t0 > 4000) break; // 아주 긴 레벨: 나머지는 처음 쓸 때
       }
       // 모션 블러·흐림 (카메라 속도에 따라 켜짐)
       if (tl.filters.size || this.chart.visual.some((e) => e.action.type === 'Filter')) {
-        draw(this.screenFx.filters(new Map([['Blur', { intensity: 1 }]]), { intensity: 0, threshold: 1, color: 0xffffff }, 0, lite));
+        draw(this.screenFx.filters(new Map([['Blur', { intensity: 1 }]]), { intensity: 0, threshold: 1, color: 0xffffff }, 0, lites[0]));
       }
       // 장식: 섞기 모드·가림막·반복 그림
       const decos = this.chart.level.decorations ?? [];
@@ -433,6 +441,12 @@ export class Game {
     console.info(`[ORBIT] 화면 효과 ${compiled}개 미리 준비 (${Math.round(performance.now() - t0)}ms)`);
   }
 
+  /** 지금 화면이 덮는 월드 영역 */
+  private viewBox(): ViewBox {
+    const k = stage.baseScale * stage.camera.zoom;
+    return { hw: stage.width / 2 / k, hh: stage.height / 2 / k, pad: 4 / k + Math.hypot(stage.camera.shakeX, stage.camera.shakeY) };
+  }
+
   /** 설정 '보이는 범위' → 카메라 줌 배율 (125% = 0.8배) */
   private get viewZoom(): number {
     const r = settings.viewRange;
@@ -441,11 +455,15 @@ export class Game {
 
   /** 불러오는 중에 나가면 시작하지 않는다 */
   private dead = false;
+  /** stage.beginPlay를 불렀는지 */
+  private playing = false;
 
   destroy(): void {
     this.dead = true;
     stage.app.ticker.remove(this.tickerFn);
     stage.setBackBuffer(true); // 에디터·타이틀 화면은 그대로
+    if (this.playing) stage.endPlay();
+    stage.bg.renderable = true;
 
     document.removeEventListener('visibilitychange', this.visHandler);
     this.input.detach();
@@ -545,7 +563,7 @@ export class Game {
   /** 프레임 표시용 한 줄 */
   perfLine(): string {
     const q = stage.qualityLevel;
-    return `${Math.round(stage.fps)} fps${stage.capped60 ? ' (60 고정)' : ''} · 계산 ${this.frameCpu.toFixed(1)}ms · 그리기 ${stage.renderMs.toFixed(1)}ms · 타일 ${this.track.visibleCount}${q ? ` · 화질 −${q}` : ''}`;
+    return `${Math.round(stage.fps)} fps${stage.capped60 ? ' (절반 고정)' : ''} · 최대 ${stage.worstMs.toFixed(0)}ms · 계산 ${this.frameCpu.toFixed(1)}ms · 그리기 ${stage.renderMs.toFixed(1)}ms · 타일 ${this.track.visibleCount}${q ? ` · 화질 −${q}` : ''}`;
   }
 
   diag(): string[] {
@@ -579,7 +597,7 @@ export class Game {
     out.push(this.perfLine());
     out.push(`원작 비율 고정 ${settings.lockAspect && this.fromAdofai ? '켜짐 (16:9)' : '꺼짐'}`);
     out.push(`원작 화면 맞춤 ${stage.fitWide ? '켜짐' : settings.fitWide ? '꺼짐 (원작 맵이 아님)' : '꺼짐 (설정)'} · 화면 ${Math.round(stage.width)}×${Math.round(stage.height)}`);
-    out.push(`화질 단계 ${stage.qualityLevel} (0 = 최고, 느리면 자동으로 낮춤) · 화면 해상도 ${stage.app.renderer.resolution}배`);
+    out.push(`화질 단계 ${stage.qualityLevel} (0 = 최고 ~ 5, 느리면 자동으로 낮춤) · 화면 해상도 ${stage.app.renderer.resolution}배`);
     out.push(`필터 ${[...tl.filters.keys()].join(', ') || '없음'} · 빛 번짐 ${tl.bloom.intensity.toFixed(2)}`);
     return out;
   }
@@ -1028,8 +1046,8 @@ export class Game {
     const tl = this.timeline;
     const reduce = settings.reduceEffects;
     // 그래픽 품질 '낮음': 빛 번짐·잡음·색 번짐·글리치처럼 화면 전체를 여러 번 그리는 효과를 끈다 (레벨 모습을 만드는 흐림·색은 남김)
-    const lite = reduce || settings.graphics === 'low';
     stage.graphics = settings.graphics;
+    const lite = reduce || stage.lite;
     // 잔상(원작 HallOfMirrors)은 화면을 지우지 않는 것 — 배경 그림·영상이 있으면 원작도 매 프레임 그것이 화면을 다시 덮어
     // 잔상이 남지 않는다. 우리처럼 트랙 층만 계속 겹치면 반투명 구름·노이즈가 쌓여 불투명한 회색이 됐다 (Plum - Timeline)
     stage.setMirrors(tl.mirrors && !reduce && !tl.bgImage && !tl.bgVideo);
@@ -1091,7 +1109,10 @@ export class Game {
     // 행성 기준 장식 (원작 RedPlanet·BluePlanet): A = 빨강(첫째), B = 파랑(둘째)
     this.deco.planetPos[0] = { x: this.planets.a.x, y: this.planets.a.y };
     this.deco.planetPos[1] = { x: this.planets.b.x, y: this.planets.b.y };
-{ const _t = performance.now(); this.deco.update(stage.camera.x, stage.camera.y, stage.camera.rotation, tr, stage.camera.zoom, stage.baseScale * stage.camera.zoom * stage.app.renderer.resolution); prof('deco', _t); }
+{ const _t = performance.now(); this.deco.update(stage.camera.x, stage.camera.y, stage.camera.rotation, tr, stage.camera.zoom, stage.baseScale * stage.camera.zoom * stage.app.renderer.resolution, this.viewBox()); prof('deco', _t); }
+    // 불투명한 그림이 화면을 다 덮었으면 그 뒤는 그리지 않는다 (화면은 똑같다)
+    stage.bg.renderable = this.deco.cover === 0;
+    this.track.container.renderable = this.planets.container.renderable = this.deco.cover < 2;
     this.screenFx.screenH = stage.height;
     // 흐림·빛 번짐 계산 해상도 (자동 화질) — 바탕은 늘 화면 해상도
     this.screenFx.soft = stage.softScale;
@@ -1129,6 +1150,7 @@ export class Game {
       mirror: tl.mirrors,
       quality: stage.qualityLevel,
       decos: vis(this.deco.behind) + vis(this.deco.front),
+      cover: this.deco.cover,
       tiles: this.track.visibleCount,
       tileIds: (window as unknown as { __orbitTileIds?: boolean }).__orbitTileIds ? [...this.track.visibleSet] : undefined,
       texMB: Math.round(this.deco.textureMB),
