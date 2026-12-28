@@ -20,6 +20,14 @@ async function main(): Promise<void> {
   };
   window.addEventListener('pointerdown', unlock, { capture: true });
   window.addEventListener('keydown', unlock, { capture: true });
+  // 인쇄(Ctrl+P)는 게임·에디터 어디서도 쓸 일이 없다 — 태블릿에서는 인쇄 화면이 게임을 덮어 버린다
+  window.addEventListener(
+    'keydown',
+    (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyP') e.preventDefault();
+    },
+    { capture: true },
+  );
   // Firebase 설정이 있으면 로그인 유지·설정 동기화 (없으면 아무것도 안 함)
   startSync();
   // 함께 배포된 레벨 (public/levels) — 없으면 건너뜀

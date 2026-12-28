@@ -243,6 +243,9 @@ export class Game {
   private readonly mobile = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
   async start(): Promise<void> {
+    // 불러오는 동안에도 단축키를 막는다 (예전엔 다 불러온 뒤에야 켜져, 그 사이 Ctrl+P를 누르면 인쇄 창이 떴다). 눌린 키는 begin에서 버린다
+    this.input.onEscape = () => this.togglePause();
+    this.input.attach();
     // 판정 규칙 → 타일별
     const rules = this.chart.level.actions.filter((a) => a.type === 'JudgeRule').sort((a, b) => a.floor - b.floor) as { floor: number; fail: string[] }[];
     this.ruleAt = new Array(this.chart.tiles.length).fill(null);
@@ -323,8 +326,6 @@ export class Game {
     this.warmShaders();
     // 카메라가 따라가는 행성 위치 (월드, y 위쪽) — '직전 위치 기준' 카메라가 지금 중심을 계산할 때 쓴다
     this.timeline.playerPos = () => ({ x: this.camPivot.x, y: -this.camPivot.y });
-    this.input.onEscape = () => this.togglePause();
-    this.input.attach();
     document.addEventListener('visibilitychange', this.visHandler);
     // 파일을 다시 불러오면 id가 바뀌므로 제목·작곡가·타일 수로 기억한다
     const meta = this.chart.level.meta;
