@@ -150,6 +150,9 @@ export class PlayScreen implements Screen, GameHud {
       setTimeout(() => done('play'), 15000);
     } catch (e) {
       done();
+      // 게임 입력(모든 키 막기)을 먼저 끊어야 안내 창을 키보드로 닫을 수 있다
+      this.game?.destroy();
+      this.game = null;
       await alertBox('레벨을 시작할 수 없습니다', [(e as Error).message]);
       void show(this.opts.back());
     }
