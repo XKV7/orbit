@@ -1,6 +1,7 @@
-import { Application, Container, Filter, Graphics, RenderTexture, Sprite, Texture, TexturePool, TilingSprite } from 'pixi.js';
+import { Application, Container, Filter, RenderTexture, Sprite, Texture, TexturePool, TilingSprite } from 'pixi.js';
 import { TILE_LEN } from '../core/math';
-import { lowGpuRecently, markLowGpu } from './gpu';
+import { AutoQuality, FramePacer, LOWEST, QUALITY } from '../core/pacer';
+import { loadPerf, lowGpuRecently, markLowGpu, savePerf } from './gpu';
 
 /** 배경 그림 최대 긴 변 (px, 넘으면 줄여 올린다 — 화면을 덮는 크기면 충분) */
 const BG_MAX_SIDE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? (lowGpuRecently() ? 2048 : 2560) : 4096;
@@ -74,9 +75,9 @@ export class Stage {
   readonly overlay = new Container();
   /** 지난 프레임 그리기 CPU 시간 (ms) */
   renderMs = 0;
-  private readonly flash = new Graphics();
+  private readonly flash = new Sprite(Texture.WHITE);
   /** 배경 면 플래시 (배경 이미지 위, 트랙 아래) */
-  private readonly bgFlash = new Graphics();
+  private readonly bgFlash = new Sprite(Texture.WHITE);
   private bgSprite: Sprite | TilingSprite | null = null;
   private bgImageUrl: string | null = null;
   private bgFit: 'cover' | 'contain' | 'unscaled' | 'tile' = 'cover';
@@ -93,7 +94,8 @@ export class Stage {
   /** 날씨 입자 등 화면 좌표 오버레이 (플래시 아래). */
   readonly screenLayer = new Container();
   private motes: Mote[] = [];
-  private readonly moteGfx = new Graphics();
+  /** 떠다니는 점: 동그라미 그림 한 장을 나눠 쓰는 스프라이트 (예전엔 동그라미 70개를 매 프레임 다시 만들었다) */
+  private readonly moteGfx = new Container();
   readonly camera = new Camera();
   private lastFrame = performance.now();
   private dt = 0.016;
@@ -108,6 +110,8 @@ export class Stage {
       resolution: Math.min(window.devicePixelRatio || 1, 2),
       autoDensity: true,
       preference: 'webgl',
+      // 그래픽 카드가 둘인 노트북에서 느린 쪽(내장)을 고르지 않게
+      powerPreference: 'high-performance',
       // 장식의 오버레이·소프트 라이트·차이 섞기 (원작 blendMode)
       useBackBuffer: true,
     });
@@ -134,8 +138,12 @@ export class Stage {
       };
     }
     this.baseRes = this.app.renderer.resolution;
-    // 전에 그래픽 메모리가 바닥났던 기기: 흐림·빛 계산만 처음부터 가볍게 (화면·타일 해상도는 그대로)
-    if (lowGpuRecently()) this.quality = 1;
+    // 고주사율 화면을 절반으로 그릴 때: 화면 갱신마다 그릴지 정한다
+    const ticker = this.app.ticker;
+    const update = ticker.update.bind(ticker);
+    ticker.update = (t?: number) => {
+      if (this.pacer.tick(t ?? performance.now())) update(t);
+    };
     // 그래픽 메모리가 바닥나면 브라우저가 WebGL을 끊어 화면이 새까매진다 → 알리고 다음부터 가볍게
     this.app.canvas.addEventListener('webglcontextlost', () => {
       this.contextLost = true;
@@ -157,6 +165,25 @@ export class Stage {
         r: 0.6 + Math.random() * 1.6,
         a: 0.05 + Math.random() * 0.18,
       });
+    }
+    const dot = document.createElement('canvas');
+    dot.width = dot.height = 16;
+    const dg = dot.getContext('2d');
+    if (dg) {
+      dg.fillStyle = '#fff';
+      dg.beginPath();
+      dg.arc(8, 8, 7, 0, Math.PI * 2);
+      dg.fill();
+    }
+    const dotTex = Texture.from(dot);
+    dotTex.source.autoGenerateMipmaps = true;
+    for (const m of this.motes) {
+      const s = new Sprite(dotTex);
+      s.anchor.set(0.5);
+      s.scale.set(m.r / 7);
+      s.tint = 0xaab4ff;
+      s.alpha = m.a;
+      this.moteGfx.addChild(s);
     }
   }
 
@@ -448,66 +475,69 @@ export class Stage {
     }
   }
 
-  // ── 자동 화질: 프레임이 계속 느리면 한 단계씩 낮추고, 다시 빨라지면 되돌린다 ──
-  // 0: 그대로, 1: 흐림·빛 번짐 계산을 1/4 해상도로 (바탕은 그대로라 선명),
-  // 2: 화면 해상도 1.5배까지, 3: 화면 해상도 1배 — 화면 해상도를 낮추면 전체가 흐려지므로 정말 느릴 때만.
-  // 예전엔 1단계부터 필터가 걸린 층 전체(타일 포함)를 낮은 해상도로 그려 빛 번짐이 있는 장면에서 타일이 뿌옇게 보였다.
+  // ── 자동 화질: 프레임이 느리면 한 단계씩 낮추고, 오래 빠르면 되돌린다 (판단은 core/pacer.ts AutoQuality) ──
+  // 0: 그대로, 1: 흐림·빛 번짐 계산을 1/4 해상도로 (바탕은 그대로라 선명), 2: 화면 해상도 1.5배까지,
+  // 3: 빛 번짐·잡음·색 번짐도 끔, 4: 해상도 1.25배, 5: 1배 — 4·5는 그래도 60fps가 안 될 때만.
+  // (예전 자동은 2에서 멈춰, 그보다 느린 태블릿은 설정에서 '낮음'을 고르지 않는 한 끝까지 끊겼다)
   private quality = 0;
   private baseRes = 1;
-  /** 그래픽 품질 설정 (auto 말고는 단계 고정: high 0 · medium 2 · low 3) */
+  private readonly auto = new AutoQuality();
+  /** 그래픽 품질 설정 (auto 말고는 단계 고정: high 0 · medium 2 · low 5) */
   graphics: 'auto' | 'high' | 'medium' | 'low' = 'auto';
   /** 그래픽 메모리 부족으로 WebGL이 끊겼는지 */
   contextLost = false;
-  private frameEma = 16;
-  private slowMs = 0;
-  private fastMs = 0;
-  /** 되돌리기 전에 빠른 상태가 이어져야 하는 시간 (ms) — 되돌렸다가 곧 다시 느려지면 두 배로 (왔다 갔다 하지 않게) */
-  private raiseHold = 12000;
-  private lastRaise = -1e9;
   /** 흐림·빛 번짐 계산 해상도 배율 (ScreenFx.soft) */
   get softScale(): number {
-    return this.quality >= 1 ? 0.25 : 0.5;
+    return QUALITY[this.quality].soft;
   }
+  /** 화면 전체를 여러 번 그리는 효과(빛 번짐·잡음·색 번짐·글리치)를 끌지 */
+  get lite(): boolean {
+    return QUALITY[this.quality].lite;
+  }
+  /** 단계가 고정돼 있으면 그 단계 (자동 시험 window.__orbitQuality, 설정 '그래픽 품질') */
+  private get fixedQuality(): number | undefined {
+    return (window as unknown as { __orbitQuality?: number }).__orbitQuality ?? (this.graphics === 'auto' ? undefined : { high: 0, medium: 2, low: LOWEST }[this.graphics]);
+  }
+
+  /** 지금 치는 레벨 (기기에 화질을 기억할 이름) */
+  private perfId: string | null = null;
+
+  /** 플레이 시작: 이 기기에서 이 레벨이 끊기지 않던 단계로 시작한다 */
+  beginPlay(id: string, graphics: Stage['graphics']): void {
+    this.graphics = graphics;
+    this.perfId = id;
+    const mem = loadPerf(id);
+    this.overMs = 0;
+    this.frameAvg = 0;
+    this.workEma = 0;
+    this.pacer.half = mem?.half ?? false;
+    const q = this.fixedQuality ?? mem?.q ?? (lowGpuRecently() ? 1 : 0);
+    this.auto.reset(q, performance.now());
+    this.setQuality(q);
+  }
+  /** 플레이 끝: 기억하고 다른 화면은 원래 화질로 */
+  endPlay(): void {
+    if (this.perfId !== null && this.fixedQuality === undefined) savePerf(this.perfId, this.quality, this.pacer.half);
+    this.perfId = null;
+    this.pacer.half = false;
+    this.setQuality(0);
+  }
+
   /** 매 프레임 (게임 중에만): 걸린 시간(ms)과 필터가 켜져 있는지. */
   adaptQuality(frameMs: number, filtersOn: boolean): void {
-    // 자동 시험: 화질 단계 고정 (window.__orbitQuality = 0~3)
-    const fixed = (window as unknown as { __orbitQuality?: number }).__orbitQuality ?? (this.graphics === 'auto' ? undefined : { high: 0, medium: 2, low: 3 }[this.graphics]);
+    const fixed = this.fixedQuality;
     if (fixed !== undefined) {
       if (fixed !== this.quality) this.setQuality(fixed);
       return;
     }
-    if (frameMs > 250) return; // 탭 전환·일시 멈춤은 무시
-    this.frameEma += (frameMs - this.frameEma) * 0.05;
-    // 1단계는 필터가 있을 때만 효과가 있다. 화면 해상도(2·3단계)는 약 40fps보다 느릴 때
-    // (예전 33fps 기준 — 40fps 안팎으로 끊기는 장면은 끝까지 낮추지 않아 '렉이 심하다')
-    const next = this.quality === 0 && filtersOn ? 1 : Math.max(2, this.quality + 1);
-    const limit = next === 1 ? 21 : 25;
-    // 자동은 화면 해상도를 1.5배까지만 낮춘다 (1배 = 3단계는 태블릿에서 타일·그림이 눈에 띄게 뭉개져 '그래픽이 별로' —
-    // 더 낮추려면 설정 '그래픽 품질: 낮음')
-    if (this.frameEma > limit && next <= 2 && (next > 1 || filtersOn)) this.slowMs += frameMs;
-    else this.slowMs = Math.max(0, this.slowMs - frameMs);
-    // 거의 화면 주기대로(약 55fps 이상) 도는 상태가 이어지면 한 단계 되돌린다 (60Hz 화면은 한 프레임이 16.7ms)
-    if (this.quality > 0 && this.frameEma < 18) this.fastMs += frameMs;
-    else this.fastMs = 0;
-    const now = performance.now();
-    if (this.slowMs >= (next === 1 ? 1500 : 2500)) {
-      this.slowMs = 0;
-      this.fastMs = 0;
-      this.frameEma = 16;
-      // 되돌린 지 20초 안에 다시 느려졌으면 다음 되돌리기는 더 오래 기다린다
-      if (now - this.lastRaise < 20000) this.raiseHold = Math.min(120000, this.raiseHold * 2);
-      this.setQuality(next);
-      console.info(`[ORBIT] 느려서 화질을 한 단계 낮춥니다 (단계 ${this.quality})`);
-    } else if (this.fastMs > this.raiseHold) {
-      this.fastMs = 0;
-      this.lastRaise = now;
-      this.setQuality(this.quality === 2 && !filtersOn ? 0 : this.quality - 1);
-      console.info(`[ORBIT] 빨라져서 화질을 되돌립니다 (단계 ${this.quality})`);
-    }
+    if (this.auto.level !== this.quality) this.auto.level = this.quality; // 고정했다가 자동으로 돌아온 경우
+    if (!this.auto.frame(frameMs, filtersOn, this.baseRes, performance.now())) return;
+    console.info(`[ORBIT] 자동 화질: 단계 ${this.quality} → ${this.auto.level}`);
+    this.setQuality(this.auto.level);
   }
   private setQuality(q: number): void {
-    this.quality = Math.max(0, Math.min(3, q));
-    const r = this.quality >= 3 ? 1 : this.quality === 2 ? Math.min(this.baseRes, 1.5) : this.baseRes;
+    this.quality = Math.max(0, Math.min(LOWEST, Math.round(q) || 0));
+    const r = Math.min(this.baseRes, QUALITY[this.quality].res);
     if (this.app.renderer.resolution !== r) this.app.renderer.resize(this.width, this.height, r);
   }
   /**
@@ -518,36 +548,45 @@ export class Stage {
     const bb = (this.app.renderer as unknown as { backBuffer?: { useBackBuffer: boolean } }).backBuffer;
     if (bb) bb.useBackBuffer = on;
   }
-  // ── 고주사율(120Hz 등) 화면: 한 프레임 일이 화면 주기를 못 따라가면 60fps로 맞춘다 ──
+  // ── 고주사율(120Hz 등) 화면: 한 프레임 일이 화면 주기를 못 따라가면 두 번에 한 번만 그린다 (120 → 고른 60) ──
   // (판정은 입력 시각 기준이라 영향 없음. 들쭉날쭉한 8ms/16ms 섞임보다 고른 60fps가 덜 끊겨 보인다)
-  private refreshMs = 1000;
+  private readonly pacer = new FramePacer();
   private workEma = 0;
+  private frameAvg = 0;
   private overMs = 0;
-  /** 60fps로 맞췄는지 */
-  capped60 = false;
+  /** 절반으로 그리는 중인지 (표시용) */
+  get capped60(): boolean {
+    return this.pacer.half && this.pacer.fast;
+  }
   /** 최근 초당 프레임 (표시용) */
   fps = 0;
+  /** 최근 0.5초에서 가장 긴 프레임 간격 (ms, 표시용 — 평균 fps로는 안 보이는 끊김) */
+  worstMs = 0;
+  private worstNow = 0;
   private fpsN = 0;
   private fpsT = 0;
   /** 매 프레임: 화면 갱신 간격(ms)과 이번 프레임 일(계산+그리기, ms). */
   adaptRate(deltaMs: number, workMs: number, now: number): void {
     this.fpsN++;
+    this.worstNow = Math.max(this.worstNow, deltaMs);
     if (now - this.fpsT >= 500) {
       if (this.fpsT > 0) this.fps = (this.fpsN * 1000) / (now - this.fpsT);
       this.fpsT = now;
       this.fpsN = 0;
+      this.worstMs = this.worstNow;
+      this.worstNow = 0;
     }
     if (deltaMs <= 0 || deltaMs > 250) return;
-    // 화면 주기 = 지금까지 본 가장 짧은 간격 (조금씩 잊어서 화면이 바뀌어도 따라감)
-    this.refreshMs = Math.max(4, Math.min(this.refreshMs + 0.002, deltaMs));
     this.workEma += (workMs - this.workEma) * 0.05;
-    if (this.capped60 || this.refreshMs > 12) return;
-    if (this.workEma > this.refreshMs * 0.75) this.overMs += deltaMs;
+    this.frameAvg += (deltaMs - (this.frameAvg || deltaMs)) * 0.05 + (this.frameAvg ? 0 : deltaMs);
+    const pc = this.pacer;
+    if (pc.half || !pc.fast) return;
+    // 계산이 주기에 빠듯하거나, 그래픽이 밀려 실제 간격이 주기보다 길어졌으면 (예전엔 계산만 봤다)
+    if (this.workEma > pc.period * 0.75 || this.frameAvg > pc.period * 1.25) this.overMs += deltaMs;
     else this.overMs = Math.max(0, this.overMs - deltaMs);
-    if (this.overMs > 1500) {
-      this.capped60 = true;
-      this.app.ticker.maxFPS = 61;
-      console.info('[ORBIT] 고주사율 화면을 따라가지 못해 60fps로 맞춥니다');
+    if (this.overMs > 1000) {
+      pc.half = true;
+      console.info(`[ORBIT] 고주사율 화면(${Math.round(1000 / pc.period)}Hz)을 따라가지 못해 절반으로 고르게 그립니다`);
     }
   }
   get qualityLevel(): number {
@@ -601,6 +640,15 @@ export class Stage {
     return this.dt;
   }
 
+  /** 화면 전체를 덮는 단색 (번쩍임) */
+  private cover(s: Sprite, color: number, alpha: number, w: number, h: number): void {
+    s.visible = alpha > 0.001;
+    if (!s.visible) return;
+    s.setSize(w, h);
+    s.tint = color;
+    s.alpha = Math.min(1, alpha);
+  }
+
   /** 매 프레임: 카메라 적용, 배경 입자, 플래시. tick() 뒤에 호출. */
   frame(flashColor: number, flashAlpha: number, bgFlashColor = 0, bgFlashAlpha = 0): void {
     const dt = this.dt;
@@ -618,19 +666,15 @@ export class Stage {
       this.backWorld.rotation = this.world.rotation;
     }
 
-    const g = this.moteGfx;
-    g.clear();
-    for (const m of this.motes) {
+    for (let i = 0; i < this.motes.length; i++) {
+      const m = this.motes[i];
       m.x = (m.x + m.vx * dt + 1) % 1;
       m.y = (m.y + m.vy * dt + 1) % 1;
-      g.circle(m.x * w, m.y * h, m.r).fill({ color: 0xaab4ff, alpha: m.a });
+      this.moteGfx.children[i].position.set(m.x * w, m.y * h);
     }
     this.layoutBg();
-
-    this.flash.clear();
-    if (flashAlpha > 0.001) this.flash.rect(0, 0, w, h).fill({ color: flashColor, alpha: flashAlpha });
-    this.bgFlash.clear();
-    if (bgFlashAlpha > 0.001) this.bgFlash.rect(0, 0, w, h).fill({ color: bgFlashColor, alpha: bgFlashAlpha });
+    this.cover(this.flash, flashColor, flashAlpha, w, h);
+    this.cover(this.bgFlash, bgFlashColor, bgFlashAlpha, w, h);
     // 잔상: 지우지 않고 배경 층 → 트랙 층 순서로 겹쳐 그림
     if (this.mirrorRT) {
       this.app.renderer.render({ container: this.backPlane, target: this.mirrorRT, clear: false });

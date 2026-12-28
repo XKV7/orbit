@@ -3,7 +3,11 @@
 다른 계정·다른 세션이 이어받을 때 **CLAUDE.md 다음으로 읽을 것**. 일할 때마다 맨 위 '지금' 칸과 기록을 갱신한다.
 (완료된 일의 긴 기록은 CLAUDE.md 7절, 이 파일은 진행 중인 일만.)
 
-## 지금 (2026-12-17) — TUF 전체 맵 대량 분석 (사용자: '137개로는 부족, TUF에서 많이 가져와 다 돌려봐, 같은 곡 G·U 둘 다 있는 것도')
+## 지금 (2026-12-28) — 렉 줄이기 #182 배포 (사용자: '진짜 렉 안걸리게 해라')
+- 내용은 CLAUDE.md 7절 #182. 실제 태블릿 확인은 사용자 답 기다림. 측정 스크립트는 scratchpad `lag/`(cpu·steps·cull·top·auto.mjs — 컨테이너가 바뀌면 사라짐).
+- 다음 후보: 화면 전체를 덮는 반투명 그림이 겹겹인 장면(QuomodocunquizE 2:00)이 가장 무겁다.
+
+## 이전 (2026-12-17) — TUF 전체 맵 대량 분석 (사용자: '137개로는 부족, TUF에서 많이 가져와 다 돌려봐, 같은 곡 G·U 둘 다 있는 것도')
 - 보고 페이지(비공개 아티팩트): https://claude.ai/artifact/8qhsJJBp7s8S6B2P8XwP4P
 - **받은 것** (scratchpad `tuf2/`, 저장소에 넣지 말 것): TUF 공개 맵 8,395개 목록(`levels.json`, songId·tilecount·bpm·길이 포함) → zip 전체 대신 **HTTP Range로 .adofai만** 받음(`rzip.mjs` 원격 zip 읽기, `fetchlv.mjs`, 10개 동시, 약 20분) — 8,359개 성공(36개는 zip 아님). 음원은 비교할 곡만(`fetchau.mjs` → `pcm/<songId>.s16`, 22050Hz 16비트, 257곡).
 - **도구** (`scripts/eval/`): `hmetrics.ts`(채보 수치: 초당 타일·2초 창·동타 45ms·간격(곡 BPM 박)·각도·트윌·속도·미드스핀·같은 간격 최장·박 자리), `humstat.eval.ts`(사람 맵 전부 → `tuf2/hstat.jsonl`), `songcmp.eval.ts`(같은 곡 다른 난이도 짝), `autocmp.eval.ts`(같은 곡·같은 PGU 자동 채보 vs 사람, `SHARD=i/n`, U단계는 한 번에 30초 넘게 걸림). 모으기: scratchpad `tuf2/agg.mjs`·`cmp.mjs`·`report.mjs`.

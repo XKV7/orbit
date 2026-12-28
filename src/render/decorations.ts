@@ -12,6 +12,7 @@ import {
   Texture,
   TilingSprite,
   UniformGroup,
+  type BLEND_MODES,
   type Matrix,
   type Renderer,
 } from 'pixi.js';
@@ -203,6 +204,60 @@ async function scaledBitmap(url: string, w: number, h: number, k: number): Promi
   }
 }
 
+/** 그림의 성질 — opaque: 비치는 곳이 하나도 없음, white: 보이는 곳이 모두 흰색 */
+interface ImageTraits {
+  opaque: boolean;
+  white: boolean;
+}
+/** 작게 줄여 화소를 본다. 못 읽으면 둘 다 아님 (= 최적화하지 않고 그대로 그림) */
+function imageTraits(img: HTMLImageElement | ImageBitmap): ImageTraits {
+  const N = 64;
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = N;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    if (!g) return { opaque: false, white: false };
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, N, N);
+    const p = g.getImageData(0, 0, N, N).data;
+    let opaque = true;
+    let white = true;
+    for (let i = 0; i < p.length && (opaque || white); i += 4) {
+      const a = p[i + 3];
+      if (a < 255) opaque = false;
+      if (a > 8 && Math.min(p[i], p[i + 1], p[i + 2]) < 252) white = false;
+    }
+    return { opaque, white };
+  } catch {
+    return { opaque: false, white: false };
+  }
+}
+
+/**
+ * 흰 그림의 Difference 섞기 = 화면 색 뒤집기. 그래픽 카드의 기본 섞기(s·(1−d) + d·(1−s))로 똑같은 결과가 나온다.
+ * Pixi의 Difference는 화면을 통째로 복사해 셰이더로 섞어 장식 하나마다 화면 크기 그리기가 여러 번 들었다.
+ */
+export const INVERT_BLEND = 'orbit-invert';
+export function installInvertBlend(renderer: Renderer): void {
+  const st = (renderer as unknown as { state?: { blendModesMap?: Record<string, number[]> } }).state;
+  const gl = (renderer as unknown as { gl?: WebGL2RenderingContext }).gl;
+  if (st?.blendModesMap && gl) st.blendModesMap[INVERT_BLEND] = [gl.ONE_MINUS_DST_COLOR, gl.ONE_MINUS_SRC_COLOR, gl.ONE, gl.ONE_MINUS_SRC_ALPHA];
+}
+
+/** 시험용: window.__orbitNoCull = true면 가려진 장식 건너뛰기·뒤집기 섞기를 끈다 — 전·후 화면 비교 */
+function noCullTest(): boolean {
+  return !!(globalThis as unknown as { __orbitNoCull?: boolean }).__orbitNoCull;
+}
+
+/** 지금 화면이 덮는 월드 영역 */
+export interface ViewBox {
+  /** 화면 가운데에서 모서리까지 (월드 길이) */
+  hw: number;
+  hh: number;
+  /** 흔들림 등으로 더 봐야 하는 여유 */
+  pad: number;
+}
+
 /** 시험용: window.__orbitPixiMask = true면 예전 방식(Pixi 가리기)으로 — 전·후 비교 */
 function masklessTest(): boolean {
   return !!(globalThis as unknown as { __orbitPixiMask?: boolean }).__orbitPixiMask;
@@ -271,6 +326,29 @@ const FULL_SHARE = 0.85;
 /** 그보다 크면 기본판을 예산의 이만큼 안으로 줄여 올리고, 나머지는 화면에서 크게 보일 때 키우는 데 쓴다 */
 const BASE_SHARE = MOBILE ? 0.45 : 0.6;
 
+/**
+ * 그림(가운데 px,py는 화면 가운데 기준 월드 좌표, 회전 rot, 크기 w×h, 앵커)이 화면 네 모서리를 모두 덮는지.
+ * cos·sin: 화면 → 월드 회전 (카메라 회전을 되돌린 것).
+ */
+export function coversView(px: number, py: number, rot: number, w: number, h: number, ax: number, ay: number, cos: number, sin: number, view: ViewBox): boolean {
+  if (!w || !h) return false;
+  const c = Math.cos(-rot);
+  const s = Math.sin(-rot);
+  const hw = view.hw + view.pad;
+  const hh = view.hh + view.pad;
+  for (const i of [-1, 1])
+    for (const j of [-1, 1]) {
+      const vx = i * hw;
+      const vy = j * hh;
+      const dx = vx * cos - vy * sin - px;
+      const dy = vx * sin + vy * cos - py;
+      const u = (dx * c - dy * s) / w + ax;
+      const v = (dx * s + dy * c) / h + ay;
+      if (u < 0.001 || u > 0.999 || v < 0.001 || v > 0.999) return false;
+    }
+  return true;
+}
+
 /** 불투명도 키 사이를 선형으로 (키가 없으면 1). */
 function alphaAt(keys: [number, number][] | undefined, t: number): number {
   if (!keys || keys.length === 0) return 1;
@@ -307,6 +385,9 @@ export class DecorationView {
   }
   /** 그림 원본의 긴 변 (px) */
   private readonly nativeSide = new Map<string, number>();
+  private readonly traits = new Map<string, ImageTraits>();
+  /** 화면을 완전히 덮은 불투명 장식이 있는 층: 0 없음, 1 트랙 뒤(배경이 안 보임), 2 트랙 앞(트랙도 안 보임) */
+  cover: 0 | 1 | 2 = 0;
   /** 이번에 화면에서 필요한 긴 변 (px, 화면 픽셀 기준) — 이만큼만 올리면 원본과 똑같이 보인다 */
   private readonly needSide = new Map<string, number>();
   /** 더 큰 해상도로 다시 올리는 중인 그림 */
@@ -686,6 +767,7 @@ export class DecorationView {
     const h = orig?.h ?? (img instanceof HTMLImageElement ? img.naturalHeight : img.height);
     const side = Math.max(w, h, 1);
     this.nativeSide.set(name, side);
+    if (!this.traits.has(name)) this.traits.set(name, imageTraits(img));
     const need = this.needSide.get(name);
     const target = Math.max(minSide, need !== undefined ? need * 1.15 : side, MIN_SIDE);
     // 픽셀 그림(원작 imageSmoothing 끔)은 줄여 올리면 픽셀 그대로 다시 늘려 블록처럼 뭉개졌다 → 최대 크기 안이면 원본 그대로
@@ -945,7 +1027,7 @@ export class DecorationView {
   /**
    * camX, camY: 카메라 중심 (화면 좌표, y 아래쪽). camRot: 카메라 회전 (도). time: 곡 시각 (초, 입자 시뮬레이션용).
    */
-  update(camX: number, camY: number, camRot: number, time?: number, camZoom = 1, pxPerWorld = 1): void {
+  update(camX: number, camY: number, camRot: number, time?: number, camZoom = 1, pxPerWorld = 1, view?: ViewBox): void {
     const decos = this.tl.decos;
     const now = performance.now();
     this.pxPerWorld = pxPerWorld;
@@ -961,6 +1043,11 @@ export class DecorationView {
     const masks: { i: number; range?: [number, number] }[] = [];
     for (let i = 0; i < decos.length; i++) if (decos[i].mask === 'mask') masks.push({ i, range: decos[i].def.maskRange });
     let waiting = 0;
+    const cull = !!view && !noCullTest();
+    const viewR = view && cull ? Math.hypot(view.hw, view.hh) + view.pad : Infinity;
+    // 화면을 완전히 덮은 불투명 그림 중 가장 앞의 것 (그 뒤는 안 보이므로 그리지 않는다)
+    this.cover = 0;
+    let coverZ = -Infinity;
     const rc = degToRad(camRot);
     const cos = Math.cos(-rc);
     const sin = Math.sin(-rc);
@@ -1117,10 +1204,34 @@ export class DecorationView {
         // 원작 pivotOffset: 장식 자리가 회전 중심이고 그림은 (회전·크기 배율을 곱해) 그만큼 옮겨진다.
         // 검증: ofnr 시계의 흰 행성 쌍(크기 250%, 1.1, 처음 회전 180)이 한 걸음 2.75씩, rz4 쌍(150%, 1)이 1.5씩 끊김 없이 굴러간다
         if (d.pvx || d.pvy || def.pivot) node.anchor.set(0.5 - d.pvx / (tw * DECO_PX), 0.5 + d.pvy / (th * DECO_PX));
+        // 화면 밖 그림은 그리지 않는다 (가림막은 그대로). 그림을 감싸는 원 + 회전 중심 이동이 화면을 감싸는 원에 안 닿으면
+        if (!isMask) {
+          const ex = Math.abs(sx) * (tw * DECO_PX * 0.5 + Math.abs(d.pvx));
+          const ey = Math.abs(sy) * (th * DECO_PX * 0.5 + Math.abs(d.pvy));
+          if (Math.hypot(x - camX, y - camY) > viewR + Math.hypot(ex, ey)) node.visible = false;
+        }
+        const tr = o.image ? this.traits.get(o.image) : undefined;
+        if (def.blend === 'difference') node.blendMode = cull && tr?.white && col === 0xffffff ? (INVERT_BLEND as BLEND_MODES) : 'difference';
+        if (cull && view && tr?.opaque && node.visible && !isMask && !want && !def.blend && node.alpha >= 1 && node instanceof Sprite) {
+          const front = d.depth < 0;
+          if ((front ? 2 : 1) > this.cover || ((front ? 2 : 1) === this.cover && node.zIndex > coverZ)) {
+            if (coversView(x - camX, y - camY, r, tw * DECO_PX * sx, th * DECO_PX * sy, node.anchor.x, node.anchor.y, cos, sin, view)) {
+              this.cover = front ? 2 : 1;
+              coverZ = node.zIndex;
+            }
+          }
+        }
       } else {
         node.scale.set(sx, sy);
         // 도형·글자: 회전 중심 이동 (그림과 같이 크기를 곱한 만큼 옮겨진다)
         if (!(node instanceof Text) && (d.pvx || d.pvy || node.pivot.x || node.pivot.y)) node.pivot.set(-d.pvx, d.pvy);
+      }
+    }
+    if (this.cover) {
+      const layer = this.cover === 2 ? this.front : this.behind;
+      for (const o of this.objs) {
+        const n = o.node;
+        if (n.visible && (n.parent === layer ? n.zIndex < coverZ : this.cover === 2 && n.parent === this.behind)) n.visible = false;
       }
     }
     for (const [k, v] of need) this.needSide.set(k, v);
