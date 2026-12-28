@@ -345,6 +345,20 @@ function trackLook(e: Record<string, unknown>): Pick<RecolorTrackAction, 'color'
   return look;
 }
 
+/** 꺼짐 표시 (예전 형식은 true/false 대신 "Enabled"/"Disabled") */
+const isOff = (v: unknown): boolean => v === false || v === 'Disabled' || v === 'disabled';
+
+/**
+ * 예전 형식의 화면 고정: components 문자열 안의 "scrLockToCamera": { lockPos, lockRot, lockScale }.
+ * 안 읽으면 화면 가장자리에 붙어야 할 비네트·테두리가 월드에 놓여 길을 덮었다 (Mare Tranquillitatis 등).
+ */
+export function cameraLock(components: unknown): { pos: boolean; rot: boolean; scale: boolean } | null {
+  const m = /"scrLockToCamera"\s*:\s*\{([^}]*)/i.exec(typeof components === 'string' ? components : '');
+  if (!m) return null;
+  const on = (k: string) => new RegExp(`"${k}"\\s*:\\s*true`, 'i').test(m[1]);
+  return { pos: on('lockPos'), rot: on('lockRot'), scale: on('lockScale') };
+}
+
 /** 원작 AddDecoration / AddText → 장식. 위치 단위: 타일 (× TILE_LEN). */
 /** 원작 섞는 방식 → ORBIT (없거나 모르는 방식은 보통) */
 function blendFrom(v: unknown): DecoBlend | undefined {
@@ -425,6 +439,16 @@ function decoFrom(e: Record<string, unknown>, floor: number, isText: boolean): D
   const op = num(e.opacity, 100) / 100;
   if (op !== 1) d.opacity = Math.max(0, Math.min(1, op));
   d.depth = num(e.depth, -1);
+  // 타일과 깊이 맞추기: 그 타일 바로 앞(음수)·뒤에 끼운다 (무시하면 모든 타일 위에 그려져 길을 가렸다)
+  const lock = cameraLock(e.components);
+  if (lock?.pos && d.relativeTo !== 'camera') {
+    d.relativeTo = 'camera';
+    if (!lock.scale) d.lockScale = true; // 자리만 화면에 붙고 크기는 월드 그대로
+  } else if (lock && d.relativeTo !== 'camera') {
+    if (lock.rot) d.lockRotation = true;
+    if (lock.scale) d.lockScale = true;
+  }
+  if (d.relativeTo === 'tile' && onOff(e.syncFloorDepth)) d.syncDepth = true;
   const par = vec(e.parallax, 0);
   if (par[0] || par[1]) d.parallax = [par[0] / 100, par[1] / 100];
   const po = vec(e.parallaxOffset, 0);
@@ -437,14 +461,14 @@ function decoFrom(e: Record<string, unknown>, floor: number, isText: boolean): D
   if (mask && mask !== 'none') d.mask = mask;
   // 가림막의 깊이 범위: 원작은 이 범위 안의 가려질 장식에만 건다 (QuomodocunquizE — 끝 로고(깊이 −72)는 높이 0인 sqs2 가림막에만
   // 걸려 끝까지 안 보이는데, 가림막을 하나로 합치면 화면 절반을 덮는 bgmask(배경용) 안에서 처음부터 보였다)
-  if (mask === 'mask' && e.useMaskingDepth === true) {
+  if (mask === 'mask' && onOff(e.useMaskingDepth)) {
     const f = num(e.maskingFrontDepth, -1);
     const b = num(e.maskingBackDepth, -1);
     d.maskRange = [Math.min(f, b), Math.max(f, b)];
   }
-  if (e.imageSmoothing === false) d.smooth = false;
-  if (e.lockRotation === true) d.lockRotation = true;
-  if (e.lockScale === true) d.lockScale = true;
+  if (isOff(e.imageSmoothing)) d.smooth = false;
+  if (onOff(e.lockRotation)) d.lockRotation = true;
+  if (onOff(e.lockScale)) d.lockScale = true;
   if (e.hideIcon === undefined && (e.visible === false || e.visible === 'Disabled')) d.visible = false;
   return d;
 }

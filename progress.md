@@ -7,6 +7,8 @@
 - 내용은 CLAUDE.md 7절 #182. 실제 태블릿 확인은 사용자 답 기다림. 측정 스크립트는 scratchpad `lag/`(cpu·steps·cull·top·auto.mjs — 컨테이너가 바뀌면 사라짐).
 - 다음 후보: 화면 전체를 덮는 반투명 그림이 겹겹인 장면(QuomodocunquizE 2:00)이 가장 무겁다.
 
+- #183 그림이 타일을 가리던 것(예전 형식 화면 고정·"Enabled" 값·syncFloorDepth) 고침. 아직 가려지는 맵이 있으면 맵 이름·시각을 받아 볼 것.
+
 ## 이전 (2026-12-17) — TUF 전체 맵 대량 분석 (사용자: '137개로는 부족, TUF에서 많이 가져와 다 돌려봐, 같은 곡 G·U 둘 다 있는 것도')
 - 보고 페이지(비공개 아티팩트): https://claude.ai/artifact/8qhsJJBp7s8S6B2P8XwP4P
 - **받은 것** (scratchpad `tuf2/`, 저장소에 넣지 말 것): TUF 공개 맵 8,395개 목록(`levels.json`, songId·tilecount·bpm·길이 포함) → zip 전체 대신 **HTTP Range로 .adofai만** 받음(`rzip.mjs` 원격 zip 읽기, `fetchlv.mjs`, 10개 동시, 약 20분) — 8,359개 성공(36개는 zip 아님). 음원은 비교할 곡만(`fetchau.mjs` → `pcm/<songId>.s16`, 22050Hz 16비트, 257곡).

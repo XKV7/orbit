@@ -285,3 +285,29 @@ describe('MoveCamera 위치 두 칸 다 빈칸', () => {
     expect(tl.camera.rotation).toBeCloseTo(5, 3);
   });
 });
+
+describe('장식을 타일과 같은 깊이에 (syncFloorDepth)', () => {
+  const deco = (x: object) => level({ angleData: [0, 0, 0], decorations: [{ floor: 1, eventType: 'AddDecoration', decorationImage: 'a.png', relativeTo: 'Tile', depth: -1, ...x }] }).level.decorations![0];
+  it('켜져 있고 타일 기준이면 그 타일 층에, 아니면 예전처럼', () => {
+    expect(deco({ syncFloorDepth: true }).syncDepth).toBe(true);
+    expect(deco({ syncFloorDepth: 'Enabled' }).syncDepth).toBe(true);
+    expect(deco({ syncFloorDepth: false }).syncDepth).toBeUndefined();
+    expect(deco({ syncFloorDepth: true, relativeTo: 'Camera' }).syncDepth).toBeUndefined();
+  });
+});
+
+describe('예전 형식의 화면 고정 장식', () => {
+  const deco = (x: object) => level({ angleData: [0, 0, 0], decorations: [{ floor: 1, eventType: 'AddDecoration', decorationImage: 'a.png', relativeTo: 'Tile', ...x }] }).level.decorations![0];
+  const lock = (o: object) => ({ components: '\n"scrLockToCamera":{\n' + JSON.stringify(o).slice(1, -1) + '\n}\n' });
+  it('scrLockToCamera의 자리·회전·크기 고정', () => {
+    expect(deco(lock({ lockPos: true, lockRot: true, lockScale: true }))).toMatchObject({ relativeTo: 'camera' });
+    expect(deco(lock({ lockPos: true, lockRot: true, lockScale: true })).lockScale).toBeUndefined();
+    expect(deco(lock({ lockPos: true }))).toMatchObject({ relativeTo: 'camera', lockScale: true });
+    expect(deco(lock({ lockPos: false, lockRot: true, lockScale: true }))).toMatchObject({ relativeTo: 'tile', lockRotation: true, lockScale: true });
+    expect(deco({ components: '' }).relativeTo).toBe('tile');
+  });
+  it('"Enabled"·"Disabled" 글자로 적힌 값', () => {
+    expect(deco({ lockScale: 'Enabled', lockRotation: 'Enabled', imageSmoothing: 'Disabled' })).toMatchObject({ lockScale: true, lockRotation: true, smooth: false });
+    expect(deco({ lockScale: 'Disabled', imageSmoothing: 'Enabled' }).lockScale).toBeUndefined();
+  });
+});

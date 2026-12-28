@@ -280,6 +280,7 @@ export class Game {
         return d ? imageSize(d) : null;
       },
     );
+    this.deco.tileLayer = this.track.tileLayer;
     // 장식·배경 그림을 시작 전에 모두 올려 둔다 (원작처럼 — 처음 보일 때 불러오면 늦게 뜨거나 흐렸다)
     const bgUrls = [...new Set(this.chart.level.actions.flatMap((a) => (a.type === 'Background' && a.image ? [a.image] : [])))]
       .map((n) => fileUrl(pkg, n))
