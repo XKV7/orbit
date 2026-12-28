@@ -26,7 +26,8 @@ let html = readFileSync(out + '/index.html', 'utf8');
 html = html
   .replace(/<script type="module"[^>]*><\/script>/, '')
   .replace(/<link rel="stylesheet"[^>]*>/g, '')
-  .replace(/<link rel="modulepreload"[^>]*>/g, '');
+  .replace(/<link rel="modulepreload"[^>]*>/g, '')
+  .replace(/<link rel="(?:manifest|icon)"[^>]*>/g, ''); // 옆 파일이 없는 한 파일판
 const cssText = css.map((f) => readFileSync(out + '/assets/' + f, 'utf8')).join('\n');
 const jsText = js.map((f) => readFileSync(out + '/assets/' + f, 'utf8').replace(/<\/script/g, '<\\/script')).join('\n');
 html = html.replace('</head>', () => `<style>${cssText}</style></head>`).replace('</body>', () => `<script type="module">${jsText}</script></body>`);
