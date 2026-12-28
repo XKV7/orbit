@@ -408,6 +408,8 @@ export interface Decoration {
   opacity?: number;
   /** 작을수록 앞. 0 이상은 트랙 뒤. */
   depth?: number;
+  /** 기준 타일과 같은 층에 그린다 (원작 syncFloorDepth): depth는 그 타일보다 앞·뒤. 더 앞 타일들은 이 장식을 덮는다 */
+  syncDepth?: boolean;
   /** 0 = 월드와 함께, 1 = 화면에 고정 (x, y). 기준 타일 위치를 중심으로 계산. */
   parallax?: [number, number];
   /** 카메라 따라가기 기준점 이동 (월드 단위). */

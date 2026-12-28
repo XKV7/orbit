@@ -8,7 +8,7 @@
 ## 0. 처음 이어받을 때 (체크리스트)
 
 1. 사용자는 한국어로 말한다 → **답변은 한국어**. 커밋 메시지·PR 본문은 영어.
-2. 준비: `npm ci` → `npx vitest run` (314개 통과해야 정상) → `npm run build`.
+2. 준비: `npm ci` → `npx vitest run` (317개 통과해야 정상) → `npm run build`.
 3. `main`이 기준이다. 열린 PR이 있는지, 마지막 Firebase 배포가 성공했는지 본다 (2절).
 4. 8절의 **사용자 응답 대기** 항목 — 사용자가 캡처·파일을 보내면 그것부터 이어서 본다.
 5. 다른 계정이면:
@@ -63,7 +63,7 @@
 ```bash
 npm ci                 # 의존성 (새 컨테이너면 먼저)
 npm run dev            # 개발 서버
-npx vitest run         # 테스트 (현재 314개 통과)
+npx vitest run         # 테스트 (현재 317개 통과)
 npx tsc --noEmit -p .  # 타입 검사 (tests/tmp 같은 임시 테스트 파일이 있으면 node:fs 타입 때문에 실패 — 지울 것)
 npm run build          # tsc + vite build → dist/
 npx vite preview --port 4175 --strictPort   # 빌드 결과로 브라우저 시험 (백그라운드로)
@@ -146,6 +146,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 - **#171 원작 맵 169개에 나온 필터 전부** (사용자 TUF·드라이브 맵 대상 검사 — 남은 것 SetInputEvent(필터 아님)뿐): 옛 필터 WaterDrop(음수 세기도 크기로)·HexagonBlack·SuperDot·PetalsInstant, 확장 필터 63종 → 새 셰이더 효과(소용돌이 `Twist`, 화면 돌리기 `Rotate`, 거울·뒤집기·여러 화면, 물방울 `Drops`, 윤곽선 `Edge`/`EdgeOnly`, 그라데이션 색 7종 `Gradient`+`GradKind`, 육각형 테두리 `Hex`·점묘 `Dots`, 집중선 색) + 색 행렬(채도 `SatAdj`·색상 `HueShift`·채널 바꾸기 `ChanSwap`·채널 더하기 `OffR/G/B` = 1 + 값) + 기존 효과 조합(흐림·물결·어안·빛 번짐 등). 원작 녹화 대조는 못 함 — 대부분 느낌만 비슷한 근사. 같이 고친 것: 확장 필터 하나가 ORBIT 필터 여럿으로 바뀔 때 '다른 필터 끄기'(disableOthers)가 매 필터에 붙어 서로를 지웠다 → 첫 필터에만.
 
 ### 장식·화면 (`src/render/`)
+- 화면 고정은 새 형식(`relativeTo: Camera`)과 예전 형식(`components`의 `scrLockToCamera`) 둘 다 있다. 켜짐·꺼짐 값도 true/false와 "Enabled"/"Disabled" 둘 다 (`onOff`·`isOff`로 읽을 것) (#183).
 - 입자에 그림을 정했는데 그 그림이 없으면(.adofai만 불러옴·불러오는 중) 입자를 내지 않는다 — 흰 사각형으로 대신 그리면 화면이 하얗게 덮였다 (QuomodocunquizE).
 - 가림막은 **깊이 범위**가 있으면(원작 useMaskingDepth) 그 범위 안 깊이의 가려질 장식에만 건다 (#128).
 - 가림막(mask)은 **알파 채널**로 (빨강 채널이면 검게 칠한 가림막이 없어진 것처럼 돼 화면이 까매졌다 — BIKE).
@@ -184,6 +185,7 @@ node scripts/memory.mjs <레벨> [포트]                          # 폰 흉내�
 ## 7. 제작 과정 (PR 요약, 최근 → 과거)
 
 **원작 레벨 재현 · 원작 규칙 (#71~#128)**
+- #183 **그림이 타일을 가림** (사용자: '타일이 그림에 가려지는 경우가 있어, 의도된 연출은 그대로 두고 아닌 맵은 타일 보이게'). 타일을 억지로 앞으로 꺼내지 않고, 원작과 다르게 읽던 설정을 고침: ① **예전 형식의 화면 고정** `components: "scrLockToCamera": {lockPos, lockRot, lockScale}`를 안 읽어(TUF 8,359개 중 184개 맵) 비네트·벽장식이 월드에 놓여 길을 덮음 → `cameraLock`: lockPos면 `relativeTo: camera`(크기 고정이 없으면 lockScale로 월드 크기), 아니면 lockRotation·lockScale ② `lockScale`·`lockRotation`·`useMaskingDepth`·`imageSmoothing`이 `"Enabled"/"Disabled"` 글자인 맵은 꺼짐으로 읽던 것 ③ `syncFloorDepth`(타일과 깊이 맞춤, 표본의 약 4% 맵) → `Decoration.syncDepth`: 타일 층(`Track.tileLayer`)에 그 타일 바로 앞·뒤로 끼움(`syncedZ`, 타일 하나 = 깊이 5는 어림 — 거의 모두 ±1만 씀). 검사: 원작 맵 55개 안팎(드라이브 19·TUF 36)을 끝까지 훑어 앞쪽 장식 때문에 타일이 35% 아래로만 보이는 시각을 모음(scratchpad `occ/occ.mjs`) — Mare Tranquillitatis·锦织는 1·14곳 → 0, 남은 것은 비네트·페이드·장면 전환으로 보여 그대로 둠(원작 녹화 대조는 못 함). `stickToFloor`(타일 이동을 따라감, 약 40개 맵)는 아직 안 함. 테스트 3개.
 - #182 **렉** (사용자: '진짜 렉 안걸리게 해라') ① **120Hz 화면을 60fps로 맞추던 코드가 끊김을 만들었다**: `ticker.maxFPS = 61`이 Pixi 안에서 8ms·25ms 간격을 섞어 냄(평균 60이라 '프레임 표시'에는 안 보임, 60Hz에서 켜지면 33ms 끊김) → `FramePacer`(두 번에 한 번, 간격 16.7ms 고정), 계산만 보던 조건에 실제 프레임 간격도 ② **자동 화질이 2단계(1.5배)에서 멈춰** 더 느린 기기는 끝까지 끊겼다 → 5단계까지·반응 빠르게·레벨마다 기억(5절) ③ **안 보이는 장식을 그리지 않음**: 화면 밖 그림, 불투명한 그림이 화면을 다 덮을 때 그 뒤(배경·장식·트랙) (`coversView`, `DecorationView.cover`, 그림 성질은 올릴 때 64px로 줄여 검사 `imageTraits`) ④ 흰 그림의 Difference = 색 뒤집기를 그래픽 카드 기본 섞기로 (`INVERT_BLEND`, 원작 맵 1/8 표본의 Difference 이벤트 대부분이 흰색) ⑤ 떠다니는 점·번쩍임을 매 프레임 다시 만들던 도형 → 스프라이트, `powerPreference: 'high-performance'` ⑥ '프레임 표시'에 '최대 Nms'(0.5초 안 가장 긴 간격). 측정(소프트웨어 GPU, 배율 2, ofnr 1:18): 예전 20~40fps로 계속 → 4초 안에 60fps. 단계별 한 프레임 ms: QuomodocunquizE 0:50 760·670·365·295·219·155, Phantigma 1:54 259·179·102·71·53·39. ③④ 화면은 켜고 끈 화소 비교로 같음(같은 장면 두 번 찍은 차이 안), QuomodocunquizE 0:20·0:50은 20~25% 가벼움. 한계: 실제 태블릿 fps는 못 잼, WebGL 문맥은 계단 방지(antialias)가 꺼져 있다(useBackBuffer 때문 — 원래 그랬음). 시험 전역 `window.__orbitNoCull = true`(③④ 끄기). 테스트 7개(`tests/pacer.test.ts`).
 - #181 **키보드 붙인 태블릿에서 플레이 중 창이 닫히거나 넘어감** (사용자: '키보드 칠 때마다 단축키나 창 꺼짐', 삼성 북커버 키보드 사진 — 터치패드 없음, 윗줄에 F1 앱 목록·F2 최근 앱·F3 홈·Finder·DeX, 아랫줄 Cmd·한/영): `src/ui/playguard.ts` `guardPlay` (플레이 화면에 들어올 때 켜고 나갈 때 끔) ① 전체 화면 조건을 `(pointer: coarse)` → 터치가 하나라도 있으면(`hasTouch`), 막히거나 도중에 풀리면 다음 키·터치에서 다시(4번 실패하면 그만) — 전체 화면이어야 Keyboard Lock이 걸린다(안드로이드 크롬은 caniuse 표로 149부터) ② 플레이 중 탭 닫기·새로고침은 확인 창(beforeunload) ③ 뒤로 가기는 게임을 떠나지 않고 일시정지(history에 같은 주소 하나 끼움) ④ 홈 화면 설치용 `public/manifest.webmanifest`·아이콘(자체 그림), 한 파일판에선 링크를 뺌. **홈·최근 앱·Finder·DeX·Cmd 키는 안드로이드가 먼저 가져가 웹에서 못 막을 수 있다** → 태블릿 '앱 고정' 안내. 브라우저(터치 + 주 입력 마우스 흉내): 전체 화면·키 잠금, 풀린 뒤 키 하나로 복귀, 뒤로 두 번 = 일시정지 그대로, 닫기 확인 창, 나간 뒤엔 안 물음. 실제 태블릿은 확인 못 함.
 - #179 **자동 채보 '생성'이 악기별에서 꺼 둔 음역을 빼고 만듦** (사용자: '악기별에서 소리 꺼놓거나 안 보이게 하면 자동 채보 때도 배제?' → 예전엔 아니었음 → 'ㅇㅇ'). 🔊 끔·S 이것만 듣기(`bandGains`)가 있으면 `mixBands`(src/audio/bands.ts: 켜진 대역만 같은 필터 `bandChain`을 거쳐 22050Hz 모노로 섞음)로 만든 소리를 autoChart에 넣음. 박(BPM·첫 박)은 킥이 중요해서 원래 소리로 `findSongTempo`('현재 BPM·첫 박 사용'이면 레벨 값). 줄 숨기기(보이기)는 화면만이라 그대로 포함. 음악 탭 '생성' 아래 '악기별에서 꺼 둔 ○○은(는) 빼고 만들어요' 안내, 완료 토스트에 '(○○ 빼고)'. 브라우저(사용자 곡 3:52, P15): 전체 1147타일 · 저음·중저음 끔 831 · 고음만 917, 5.5~7.5초.

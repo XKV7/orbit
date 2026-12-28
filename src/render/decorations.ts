@@ -327,6 +327,14 @@ const FULL_SHARE = 0.85;
 const BASE_SHARE = MOBILE ? 0.45 : 0.6;
 
 /**
+ * 타일과 깊이를 맞춘 장식의 순서: 타일 f의 순서는 −f(앞 번호가 위). depth 음수면 그 타일 바로 앞, 0·양수면 바로 뒤.
+ * 큰 값은 타일 몇 개를 건너뛴다 (타일 하나 = 깊이 5로 어림 — 원작 맵은 거의 모두 ±1만 쓴다).
+ */
+export function syncedZ(floor: number, depth: number): number {
+  return -floor - (depth === 0 ? 0.05 : depth / 5);
+}
+
+/**
  * 그림(가운데 px,py는 화면 가운데 기준 월드 좌표, 회전 rot, 크기 w×h, 앵커)이 화면 네 모서리를 모두 덮는지.
  * cos·sin: 화면 → 월드 회전 (카메라 회전을 되돌린 것).
  */
@@ -476,8 +484,22 @@ export class DecorationView {
     }
   }
 
+  /** 타일 층 (Track.tileLayer) — 타일과 깊이를 맞춘 장식을 끼울 곳. 없으면 보통 장식처럼 */
+  tileLayer: Container | null = null;
+
+  /** 이 장식을 타일 층에 끼울 때의 순서 (끼우지 않으면 null) */
+  private syncZ(d: DecoState): number | null {
+    if (!this.tileLayer || !d.def.syncDepth || d.mask === 'mask' || (d.rel ?? 'tile') !== 'tile') return null;
+    return syncedZ(d.relFloor, d.depth);
+  }
+
   /** 깊이·가리기에 맞는 층에 둔다 (가림막은 화면에 안 그리는 층). */
-  private place(o: Obj, mask: string | null, depth: number): void {
+  private place(o: Obj, mask: string | null, depth: number, sync: number | null = null): void {
+    if (sync !== null && this.tileLayer) {
+      o.node.zIndex = sync;
+      if (o.node.parent !== this.tileLayer) this.tileLayer.addChild(o.node);
+      return;
+    }
     const want = mask === 'mask' ? this.maskLayer : depth >= 0 ? this.behind : this.front;
     o.node.zIndex = -depth;
     if (o.node.parent !== want) want.addChild(o.node);
@@ -1069,7 +1091,8 @@ export class DecorationView {
       const def = d.def;
       if (o.ps) this.stepParticles(o.ps, d, dt, rewound, time ?? 0);
       // 깊이·가리기 바뀜 (원작 MoveDecorations)
-      if (node.zIndex !== -d.depth || (d.mask === 'mask') !== (node.parent === this.maskLayer)) this.place(o, d.mask, d.depth);
+      const sync = def.syncDepth ? this.syncZ(d) : null;
+      if (node.zIndex !== (sync ?? -d.depth) || (sync !== null) !== (node.parent === this.tileLayer && !!this.tileLayer) || (d.mask === 'mask') !== (node.parent === this.maskLayer)) this.place(o, d.mask, d.depth, sync);
       const isMask = d.mask === 'mask';
       // 가림막은 투명도와 상관없이 모양만 쓴다 (원작 SpriteMask)
       node.visible = d.visible && (isMask || d.opacity * d.calpha > 0.001) && (!o.ps || o.ps.live.length > 0);
@@ -1212,7 +1235,7 @@ export class DecorationView {
         }
         const tr = o.image ? this.traits.get(o.image) : undefined;
         if (def.blend === 'difference') node.blendMode = cull && tr?.white && col === 0xffffff ? (INVERT_BLEND as BLEND_MODES) : 'difference';
-        if (cull && view && tr?.opaque && node.visible && !isMask && !want && !def.blend && node.alpha >= 1 && node instanceof Sprite) {
+        if (cull && view && tr?.opaque && node.visible && !isMask && !want && !def.blend && node.alpha >= 1 && sync === null && node instanceof Sprite) {
           const front = d.depth < 0;
           if ((front ? 2 : 1) > this.cover || ((front ? 2 : 1) === this.cover && node.zIndex > coverZ)) {
             if (coversView(x - camX, y - camY, r, tw * DECO_PX * sx, th * DECO_PX * sy, node.anchor.x, node.anchor.y, cos, sin, view)) {
@@ -1426,6 +1449,8 @@ export class DecorationView {
 
   destroy(): void {
     this.destroyed = true;
+    // 타일 층에 끼운 장식은 behind·front에 없다 (트랙이 먼저 지워졌으면 이미 지워짐)
+    if (this.tileLayer) for (const o of this.objs) for (const n of [o.node, o.mq]) if (n && !n.destroyed && n.parent === this.tileLayer) n.destroy({ children: true });
     for (const u of this.upgradeReady) if (!(u.img instanceof HTMLImageElement)) u.img.close();
     this.upgradeReady.length = 0;
     for (const list of this.cells.values()) for (const t of list) t.destroy();

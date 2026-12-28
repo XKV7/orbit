@@ -46,7 +46,8 @@ export interface TrackUpdate {
  */
 export class TrackView {
   readonly container = new Container();
-  private readonly tileLayer = new Container();
+  /** 타일들 (zIndex = −번호). 타일과 깊이를 맞춘 장식도 여기에 끼운다 */
+  readonly tileLayer = new Container();
   private readonly iconLayer = new Container();
   private readonly textLayer = new Container();
   private readonly selGfx = new Graphics();
