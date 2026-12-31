@@ -65,7 +65,7 @@ export class PlayScreen implements Screen, GameHud {
   async enter(root: HTMLElement): Promise<void> {
     this.root = root;
     // 터치 기기: 주소창·아래 버튼을 숨겨 화면을 꽉 채우고(키 잠금도 이때만 된다), 탭 닫기·뒤로 가기로 게임이 날아가지 않게
-    this.unguard = guardPlay({ fullscreen: settings.fullscreen, onBack: () => this.game?.pause() });
+    this.unguard = guardPlay({ fullscreen: settings.playFullscreen, onBack: () => this.game?.pause() });
     root.className = 'passthrough';
     this.prog = h('div');
     this.acc = h('div', { class: 'acc' }, '100.00%');

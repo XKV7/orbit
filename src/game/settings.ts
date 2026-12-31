@@ -17,8 +17,8 @@ export interface UserSettings {
   playbackSpeed: number;
   /** 원작(얼음과 불의 춤) 맵은 세로 화면에서도 원작의 16:9 화면이 다 보이게 (작게) */
   fitWide: boolean;
-  /** 휴대폰에서 플레이할 때 전체 화면 (주소창·버튼 숨김) */
-  fullscreen: boolean;
+  /** 플레이할 때 전체 화면으로 (고른 사람만 — 예전 이름 fullscreen은 기본이 켜짐이라 저장된 값을 이어받지 않는다). 기기마다 */
+  playFullscreen: boolean;
   /** 원작 맵은 원작 모니터 화면(16:9) 그대로만 보이게 (남는 곳은 검은 띠) */
   lockAspect: boolean;
   /** 트랙·행성 강조 (그림자 테두리, 진한 행성) — 복잡한 배경에서도 잘 보이게 */
@@ -67,7 +67,7 @@ export function defaultUserSettings(): UserSettings {
     beatPulse: true,
     playbackSpeed: 1,
     fitWide: true,
-    fullscreen: true,
+    playFullscreen: false,
     lockAspect: true,
     trackOutline: true,
     showFps: false,
@@ -131,7 +131,7 @@ export function applyRemoteSettings(remote: Record<string, unknown>, at: number)
     if (!(k in remote) || typeof v !== typeof d[k] || (typeof v === 'number' && !Number.isFinite(v))) continue;
     if (k === 'difficulty' && !['lenient', 'normal', 'strict'].includes(v as string)) continue;
     // 그래픽 품질은 기기마다 (PC는 높음, 태블릿은 낮음처럼) — 온라인 동기화로 덮어쓰지 않는다
-    if (k === 'graphics' || k === 'viewRange') continue;
+    if (k === 'graphics' || k === 'viewRange' || k === 'playFullscreen') continue;
     cur[k] = v;
   }
   saveSettings(at, false);

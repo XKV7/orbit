@@ -1,17 +1,9 @@
 /**
  * 플레이 중 화면 지키기 (키보드 붙인 태블릿에서 연타하다 창이 닫히거나 넘어가던 문제):
- *  - 전체 화면 유지: 전체 화면이어야 Keyboard Lock(input.ts)이 Ctrl+W·Alt+Tab 같은 키를 게임으로 돌려준다.
+ *  - 전체 화면 (설정에서 고른 경우만): 플레이하는 동안 유지하고 끝나면 원래대로. 전체 화면이어야 Keyboard Lock(input.ts)이 Ctrl+W·Alt+Tab 같은 키를 게임으로 돌려준다.
  *  - 탭 닫기·새로고침은 브라우저가 한 번 묻게 (beforeunload).
  *  - 뒤로 가기(키·제스처)는 게임을 떠나지 않고 일시정지로.
  */
-
-/**
- * 터치 화면이 있는 기기인지. 터치패드 달린 키보드를 붙인 태블릿은 주 입력이 마우스(pointer: fine)로 잡히므로
- * 주 입력이 아니라 '터치가 하나라도 있는지'(any-pointer)로 본다.
- */
-export function hasTouch(): boolean {
-  return matchMedia('(any-pointer: coarse)').matches || navigator.maxTouchPoints > 0;
-}
 
 /** 이 자리를 누른 것으로 전체 화면을 다시 켤지: 일시정지의 '계속'(primary)은 켜고, 나가기·일시정지 버튼 등은 안 켠다. */
 function wantsFull(t: EventTarget | null): boolean {
@@ -19,6 +11,10 @@ function wantsFull(t: EventTarget | null): boolean {
   const btn = el?.closest?.('button, input, a, label');
   return btn ? btn.classList.contains('primary') : !el?.closest?.('.overlay');
 }
+
+/** 게임이 전체 화면을 켰는지 · 플레이가 끝난 뒤 되돌리기 예약 */
+let entered = false;
+let leaveTimer = 0;
 
 export function guardPlay(opts: { fullscreen: boolean; onBack: () => void }): () => void {
   const offs: (() => void)[] = [];
@@ -28,7 +24,8 @@ export function guardPlay(opts: { fullscreen: boolean; onBack: () => void }): ()
   };
 
   const root = document.documentElement;
-  if (opts.fullscreen && hasTouch() && root.requestFullscreen) {
+  clearTimeout(leaveTimer); // 다시 하기: 나갔다 들어오는 사이에 풀지 않는다
+  if (opts.fullscreen && root.requestFullscreen) {
     let busy = false;
     let fails = 0;
     const goFull = () => {
@@ -36,7 +33,13 @@ export function guardPlay(opts: { fullscreen: boolean; onBack: () => void }): ()
       busy = true;
       root
         .requestFullscreen({ navigationUI: 'hide' })
-        .then(() => (fails = 0), () => fails++)
+        .then(
+          () => {
+            fails = 0;
+            entered = true;
+          },
+          () => fails++,
+        )
         .finally(() => (busy = false));
     };
     goFull(); // 시작 버튼을 누른 직후라 허용된다
@@ -67,5 +70,10 @@ export function guardPlay(opts: { fullscreen: boolean; onBack: () => void }): ()
 
   return () => {
     for (const f of offs.splice(0)) f();
+    // 우리가 켠 전체 화면이면 되돌린다 (F11 등으로 직접 켠 것은 그대로)
+    leaveTimer = window.setTimeout(() => {
+      if (entered && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      entered = false;
+    }, 500);
   };
 }
