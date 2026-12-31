@@ -53,7 +53,7 @@ export class SettingsScreen implements Screen {
       });
       return h('div', { class: 'row' }, h('div', { style: 'width:120px' }, inp), h('span', { class: 'dim' }, 'ms'));
     };
-    const toggle = (k: keyof Pick<UserSettings, 'reduceEffects' | 'showJudgeText' | 'autoHitSound' | 'beatPulse' | 'fitWide' | 'fullscreen' | 'lockAspect' | 'trackOutline' | 'showFps' | 'showStats' | 'showHitMeter'>) =>
+    const toggle = (k: keyof Pick<UserSettings, 'reduceEffects' | 'showJudgeText' | 'autoHitSound' | 'beatPulse' | 'fitWide' | 'lockAspect' | 'trackOutline' | 'showFps' | 'showStats' | 'showHitMeter'>) =>
       h('input', {
         type: 'checkbox',
         checked: settings[k],
@@ -101,6 +101,20 @@ export class SettingsScreen implements Screen {
     );
     range.value = String([80, 90, 100, 110, 125, 140, 160, 180, 200].includes(settings.viewRange) ? settings.viewRange : 100);
 
+    const full = h(
+      'select',
+      {
+        onchange: () => {
+          settings.playFullscreen = full.value === 'play';
+          saveSettings();
+          if (!settings.playFullscreen && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        },
+      },
+      h('option', { value: 'off' }, '안 함 (기본)'),
+      h('option', { value: 'play' }, '플레이할 때만'),
+    );
+    full.value = settings.playFullscreen ? 'play' : 'off';
+
     root.append(
       h(
         'div',
@@ -125,6 +139,8 @@ export class SettingsScreen implements Screen {
             diff,
             h('label', null, '플레이 속도'),
             h('label', { class: 'row' }, h('div', { style: 'width:140px' }, speedSelect()), h('span', { class: 'dim' }, '1이 아니면 기록 저장 안 함')),
+            h('label', null, '전체 화면'),
+            h('label', { class: 'row' }, full, h('span', { class: 'dim' }, '전체 화면에서는 키보드 단축키(Ctrl+W 등)가 게임을 끄지 않게 잠겨요. 나가기는 Esc 길게 (기기마다 따로 저장)')),
             h('label', null, '오프셋 보정'),
             h(
               'div',
@@ -148,8 +164,6 @@ export class SettingsScreen implements Screen {
             h('label', { class: 'row' }, toggle('trackOutline'), h('span', { class: 'dim' }, '타일 밑 그림자 테두리, 진한 행성·꼬리 — 배경이 복잡해도 잘 보이게')),
             h('label', null, '원작 화면 비율 고정'),
             h('label', { class: 'row' }, toggle('lockAspect'), h('span', { class: 'dim' }, '원작 맵은 원작 모니터 화면(16:9)과 똑같은 범위만 보이게 — 남는 곳은 검은 띠, 작아질 수 있음')),
-            h('label', null, '플레이 중 전체 화면'),
-            h('label', { class: 'row' }, toggle('fullscreen'), h('span', { class: 'dim' }, '휴대폰·태블릿에서 플레이할 때 화면을 꽉 채우고, 키보드 단축키(Ctrl+W 등)가 게임을 끄지 않게 잠금 — 나가기는 Esc 길게')),
             h('label', null, '보이는 범위'),
             h('label', { class: 'row' }, range, h('span', { class: 'dim' }, '원작의 화면 배율처럼 — 화면이 너무 확대돼 보이면 125~160%로 (기기마다 따로 저장)')),
             h('label', null, '그래픽 품질'),
